@@ -420,13 +420,15 @@ fn render_config(workspace: &Path, cohorts: &[Cohort; 2]) -> String {
     format!(
         "# cstar-tracker configuration
 #
-# workspace:  repo/directory holding the report template and the output folder
-# students:   seed CSV with `programme,name` rows (relative to this file)
-# attendance_dir / template_dir: relative to the workspace
+# workspace:   root folder that owns the reports. Not the install directory and
+#              not this config's folder. attendance_dir/template_dir hang off it.
+# students:    seed with one header row and two columns (programme,name),
+#              relative to this config file.
+# attendance_dir / template_dir: relative to the workspace.
+# logo_left / logo_right: relative to template_dir, because LaTeX runs there.
+#              Use \"\" or a missing file to omit a logo; the build still works.
 #
-# The layout draws two cohorts per report.
-# logo paths are passed to LaTeX relative to template_dir; point them at
-# nothing (\"\") or at missing files and the header simply omits the logo.
+# The layout draws exactly two cohorts, one PDF each, in this order.
 
 workspace = {workspace:?}
 students = \"students.csv\"

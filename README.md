@@ -1,6 +1,6 @@
 # cstar-tracker
 
-A small terminal tool for taking daily attendance in a department. You mark the
+A terminal tool for taking daily attendance in a department. You mark the
 absentees; it writes:
 
 ```
@@ -8,9 +8,11 @@ Attendance/MM-DD-YYYY-<COHORT>.pdf     one report per cohort
 Attendance/MM-DD-YYYY-absentees.md     consolidated list with roll numbers
 ```
 
-The layout is LaTeX. The tool fills `data/*.tex`, calls `build.sh`, then calls
-`make-absentees.sh`, so the PDFs look the same whether you drive them from the
-TUI or by hand.
+Reports are LaTeX. The tool fills `data/*.tex`, calls `build.sh`, then calls
+`make-absentees.sh`, so the PDFs are identical whether you drive them from the
+TUI or run the scripts by hand.
+
+---
 
 ## Install
 
@@ -26,33 +28,134 @@ sudo make install          # /usr/local/bin/cstar-tracker
 `make` targets: `build`, `check`, `test`, `lint`, `install`, `uninstall`,
 `clean`, `run`.
 
+---
+
+## How the paths fit together
+
+There are three separate locations. Confusing them is the usual source of
+"I changed the config and nothing happened".
+
+| Location | What it is | Chosen by |
+|---|---|---|
+| `~/.config/cstar-tracker/` | your personal config + student seed | `--config` |
+| `<workspace>/Templates/AttendanceReport/` | LaTeX layout, build scripts, daily `data/*.tex` | `workspace` + `template_dir` |
+| `<workspace>/Attendance/` | the PDFs and markdown you hand out | `workspace` + `attendance_dir` |
+
+`workspace` is the root of the repository or folder that owns the reports.
+For CSTAR that is `~/CSTAR`. It is **not** where the binary is installed and
+**not** where the config lives. Use the department repo root so the generated
+reports are versioned next to everything else.
+
+Every other path is resolved from one of those:
+
+```
+config.toml
+  workspace        absolute, or relative to the config file
+  students         relative to the config file
+  template_dir     relative to workspace
+  attendance_dir   relative to workspace
+  logo_left        relative to template_dir  (LaTeX's working directory)
+  logo_right       relative to template_dir
+```
+
+One binary can serve several departments: keep one config per department and
+pass `--config` to pick between them.
+
+---
+
 ## First run
 
-Set up a workspace (the directory that will hold the template and the output
-folder):
+### If you already have a workspace and a seed
 
 ```sh
 cd /path/to/department-repo
-cstar-tracker init                 # writes ~/.config/cstar-tracker/config.toml
-cstar-tracker import students.csv  # copies the seed in and validates it
+cstar-tracker init --workspace . --from-csv students.csv
+cstar-tracker --dry-run          # should list students without writing anything
 ```
 
-`init` creates:
+### If you are starting from nothing
+
+```sh
+cd /path/to/department-repo
+cstar-tracker init --workspace .
+$EDITOR ~/.config/cstar-tracker/students.csv
+cstar-tracker --dry-run
+```
+
+`init` creates a header-only seed (`programme,name`), so a run fails until you
+add students or use `--from-csv`. That failure is intentional: it stops you
+generating an empty report.
+
+What `init` writes:
 
 | Path | Purpose |
 |---|---|
 | `~/.config/cstar-tracker/config.toml` | what to read and where to write |
-| `~/.config/cstar-tracker/students.csv` | seed list (`init` leaves it empty) |
-| `<workspace>/Templates/AttendanceReport/` | LaTeX layout + build scripts |
-| `<workspace>/Attendance/` | generated PDFs and markdown |
+| `~/.config/cstar-tracker/students.csv` | the seed list |
+| `<workspace>/Templates/AttendanceReport/` | LaTeX layout + build scripts + `data/` |
+| `<workspace>/Attendance/` | created if missing |
 
-If the config already exists, `init` refuses to clobber it unless you pass
-`--force`. `--config FILE` puts the config somewhere else, and
-`--workspace DIR` points at a directory other than the current one.
+`init` never overwrites existing template files. That protects local edits,
+but it also means upgrading the tool does not upgrade an installed template —
+delete `Templates/AttendanceReport/` and re-run `init` if you want the new one.
+The config is also left alone unless you pass `--force`.
 
-## Seeding students
+`--config FILE` writes the config somewhere else; `--workspace DIR` points at a
+directory other than the current one.
 
-The seed is a two-column CSV or TSV:
+---
+
+## Config reference
+
+`~/.config/cstar-tracker/config.toml` (or
+`$XDG_CONFIG_HOME/cstar-tracker/config.toml`):
+
+```toml
+workspace = "/home/user/dept"
+students = "students.csv"                  # relative to the config file
+attendance_dir = "Attendance"              # relative to the workspace
+template_dir = "Templates/AttendanceReport" # relative to the workspace
+batch = "2026"
+semester = "II"
+college = "Rajagiri College of Social Sciences (Autonomous)"
+department = "Department of Computer Science"
+logo_left = "../../Assets/RCSS_crn.png"    # relative to template_dir
+logo_right = "../../Assets/CSTAR_LOGO_NO_BG.png"
+
+[[cohorts]]
+key = "mca"       # data/mca.tex, and the `programme` value in the seed
+label = "MCA"     # printed on the PDF
+prefix = "MCA"    # roll numbers: MCA001, MCA002, ...
+
+[[cohorts]]
+key = "msc"
+label = "MSc"
+prefix = "MSC"
+```
+
+| Field | Required | Default | Meaning |
+|---|---|---|---|
+| `workspace` | yes | — | root that owns template and outputs |
+| `students` | no | `students.csv` | seed file, relative to the config |
+| `attendance_dir` | no | `Attendance` | output folder, relative to workspace |
+| `template_dir` | no | `Templates/AttendanceReport` | LaTeX folder, relative to workspace |
+| `batch` | no | `2026` | printed on the form only |
+| `semester` | no | `II` | printed on the form only |
+| `college` | no | Rajagiri | header line |
+| `department` | no | Department of Computer Science | header line |
+| `logo_left` | no | `../../Assets/RCSS_crn.png` | header logo, relative to `template_dir` |
+| `logo_right` | no | `../../Assets/CSTAR_LOGO_NO_BG.png` | header logo, relative to `template_dir` |
+| `cohorts` | yes | — | exactly two blocks, in report order |
+
+The layout draws **exactly two cohorts**, one PDF each. `key` must be unique
+and is also the `programme` value accepted in the seed (matched
+case-insensitively, so `mca`, `MCA` and the label `MCA` all work).
+
+---
+
+## Students and seeding
+
+The seed is a CSV or TSV with **one header row and two columns**:
 
 ```csv
 programme,name
@@ -62,63 +165,85 @@ MCA,ABHISHEK VINCENT
 MSc,AALIYA A SALIM
 ```
 
+| Column | Accepted header names |
+|---|---|
+| programme | `programme`, `program`, `cohort` |
+| name | `name`, `student`, `student name` |
+
+Header matching and programme matching are case-insensitive. Extra columns are
+ignored, so a spreadsheet export with additional fields still imports.
+
 Rules:
 
-- Header is required. `programme` (or `program`/`cohort`) and `name` (or
-  `student`) are matched case-insensitively.
-- `programme` must match a cohort `key` or `label` from the config.
-- **Row order per programme decides the roll numbers**: the first MCA row is
-  `MCA001`, the second `MCA002`, and so on. Keep the order you want printed.
-- Blank rows are skipped. Duplicate names in one programme and unknown
-  programmes abort the import with the row number.
-- A `.tsv` extension selects tab-separated parsing.
+- **Row order per programme decides the roll numbers.** The first MCA row is
+  `MCA001`, the second `MCA002`, and so on. This is why the seed has two
+  columns, not three: the roll is derived from the position plus the cohort's
+  `prefix`, so it cannot drift out of sync with the list.
+- Consequence: inserting a student in the middle renumbers everyone after
+  them. Append new students at the end if roll numbers have already been
+  published.
+- Blank rows are skipped.
+- Unknown programme, duplicate name within a programme, missing header, or a
+  programme with zero students abort the import with the row number.
+- A `.tsv` extension selects tab-separated parsing; every other extension is
+  treated as CSV.
+- `import` validates the whole file first and only then replaces the seed, so
+  a bad file never destroys a good list.
 
-`cstar-tracker import FILE` validates the file before copying it into place, so
-a bad seed never replaces a good one. To give the tool to another department,
-hand them the binary, this README, and their own CSV.
-
-Config lives at `~/.config/cstar-tracker/config.toml` (or
-`$XDG_CONFIG_HOME/cstar-tracker/config.toml`):
-
-```toml
-workspace = "/home/user/dept"
-students = "students.csv"                  # relative to the config file
-attendance_dir = "Attendance"              # relative to the workspace
-template_dir = "Templates/AttendanceReport"
-batch = "2026"
-semester = "II"
-college = "Rajagiri College of Social Sciences (Autonomous)"
-department = "Department of Computer Science"
-logo_left = "../../Assets/RCSS_crn.png"    # relative to template_dir
-logo_right = "../../Assets/CSTAR_LOGO_NO_BG.png"
-
-[[cohorts]]
-key = "mca"
-label = "MCA"
-prefix = "MCA"
-
-[[cohorts]]
-key = "msc"
-label = "MSc"
-prefix = "MSC"
+```sh
+cstar-tracker import students.csv
 ```
 
-The layout draws exactly two cohorts. Logos are optional: point the paths at
-`""` or leave the files missing and the header omits them. `key` names the data
-file (`data/mca.tex`) and is what a programme column must contain; `label` is
-printed on the PDF; `prefix` builds the roll numbers.
+The absentee markdown and the PDFs show **three columns** (`Sl. No.`,
+`Roll No.`, `Student Name`). That is not a third seed column — serial and roll
+are generated at build time.
+
+---
+
+## Logos and branding
+
+The header has three configurable pieces: `college`, `department`, and the two
+logos. Logos are optional and are handled gracefully:
+
+- Paths are relative to `template_dir`, because `build.sh` runs LaTeX inside
+  that directory. With the default layout that makes `../../Assets/...` equal
+  to `<workspace>/Assets/...`.
+- If a path is empty (`""`) or the file does not exist, that logo is simply
+  omitted. The build does not fail and the header text stays centred.
+- Left logo is capped at 28 mm high, right logo at 26 mm high. Width scales
+  with the image, so crop very wide images first — the header column is 30 mm.
+- `pdflatex` accepts PNG, JPEG and PDF images. SVG is not supported.
+
+For a new department with no crests:
+
+```toml
+college = "Some College (Autonomous)"
+department = "Department of Physics"
+logo_left = ""
+logo_right = ""
+```
+
+Or copy images into the workspace and reference them:
+
+```toml
+logo_left = "../../Assets/college.png"   # = <workspace>/Assets/college.png
+logo_right = ""
+```
+
+---
 
 ## Daily use
 
 Run `cstar-tracker` anywhere; the config decides the workspace.
 
 - Everyone starts present.
-- Type to fuzzy-search (fzf-style scoring: typos and out-of-order tokens work,
-  `vin abhi` finds `ABHISHEK VINCENT`). Roll numbers match too.
+- Type to fuzzy-search. Scoring is fzf-style, so typos and out-of-order tokens
+  work: `vin abhi` finds `ABHISHEK VINCENT`, `abhisek` finds him too. Roll
+  numbers match as well (`mca003`).
 - `↑`/`↓` move, `Enter` toggles absent, `Ctrl+U` clears the search.
 - `Ctrl+S` saves and generates, `Esc` clears the search, `Esc` again quits.
 
-Non-interactive runs:
+Non-interactive runs, for a day that already has a markdown list:
 
 ```sh
 cstar-tracker --date 2026-12-08 --absent-file Attendance/12-08-2026.md
@@ -126,11 +251,81 @@ cstar-tracker --absent "Siddharth,Ann maria"
 cstar-tracker --dry-run --absent-file Attendance/12-08-2026.md
 ```
 
-The markdown reader takes `- Name` or `* Name` bullets. Names are resolved
-against the seed with prefix, Levenshtein and order bonuses; an ambiguous name
-aborts with the candidates instead of guessing.
+The markdown reader takes `- Name` or `* Name` bullets, grouped or not. An
+`--absent-file` path is tried relative to the current directory first, then to
+the workspace. Names are resolved against the seed with prefix, Levenshtein and
+token-order bonuses; an ambiguous name aborts and prints the candidates instead
+of guessing.
 
-## Layout
+---
+
+## Outputs
+
+For `--date 2026-12-08` and the two cohorts above:
+
+```
+Attendance/12-08-2026-MCA.pdf
+Attendance/12-08-2026-MSC.pdf
+Attendance/12-08-2026-absentees.md
+```
+
+The file token is `MM-DD-YYYY`; the date printed inside is
+`DD Month YYYY (Weekday)`. PDF names use the cohort `prefix` with punctuation
+stripped (`M.Sc` → `12-08-2026-MSC.pdf`).
+
+The markdown lists both cohorts with serial, roll and name, plus the combined
+total. It is generated from the same `data/*.tex` as the PDFs, never hand-edited.
+
+---
+
+## Manual build
+
+The TUI is optional. The installed template directory works by itself:
+
+```sh
+cd <workspace>/Templates/AttendanceReport
+./build.sh                 # every data/*.tex
+./build.sh mca             # one cohort
+./make-absentees.sh 12-08-2026
+```
+
+`data/<key>.tex` holds the values for one report:
+
+```latex
+\AttendanceProgramme{MCA}
+\AttendanceRollPrefix{MCA}
+\AttendanceBatch{2026}
+\AttendanceSemester{II}
+\AttendanceDate{08 December 2026 (Tuesday)}
+\AttendanceCollege{Rajagiri College of Social Sciences (Autonomous)}
+\AttendanceDepartment{Department of Computer Science}
+\AttendanceLogoLeft{../../Assets/RCSS_crn.png}
+\AttendanceLogoRight{../../Assets/CSTAR_LOGO_NO_BG.png}
+\AttendanceCourse{}
+\AttendanceFaculty{}
+
+\AttendanceStudent{ABHINANDH V ANIL}{P}   % P = present
+\AttendanceStudent{ISHIMWE DIEME}{A}      % A = absent
+```
+
+`make-absentees.sh` honours `ATTENDANCE_DIR` if the output folder moved.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| `cannot read ...config.toml` | run `cstar-tracker init` or pass `--config` |
+| `no attendance_report.tex` | `template_dir` is wrong or `init` was never run for this workspace |
+| `no students for programme` | seed is header-only or a cohort has no rows |
+| build fails with `File ... not found` | a logo path is wrong; set it to `""` to rule that out |
+| logo not showing | path is relative to `template_dir`, not the workspace; check the extension (PNG/JPEG/PDF) |
+| ambiguous name | use more of the name, or edit the markdown; the error lists the candidates |
+
+---
+
+## Development
 
 ```
 src/main.rs       CLI, TUI loop, non-interactive runs
@@ -144,14 +339,8 @@ templates/        attendance_report.tex, build.sh, make-absentees.sh
 examples/         sample seed
 ```
 
-`build.sh <key>...` builds `attendance-<key>.pdf` for each data file.
-`make-absentees.sh MM-DD-YYYY <key>...` writes the consolidated markdown and
-honours `ATTENDANCE_DIR`.
-
-## Development
-
 ```sh
-make test    # unit tests for seeding, fuzzy matching, dates, sanitising
+make test    # seeding, fuzzy matching, dates, LaTeX escaping
 make lint    # clippy, warnings denied
 cargo run -- --config /tmp/test.toml --date 2026-12-08 --dry-run
 ```
