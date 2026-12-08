@@ -1,0 +1,17 @@
+[package]
+name = "cstar-tracker"
+version = "0.1.0"
+edition = "2021"
+description = "Config-driven TUI for daily attendance reports"
+
+[[bin]]
+name = "cstar-tracker"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crossterm = "0.28"
+csv = "1"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

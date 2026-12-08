@@ -1,0 +1,340 @@
+% =============================================================
+%  DAILY ATTENDANCE REPORT
+%  Rajagiri College of Social Sciences (Autonomous)
+%  Department of Computer Science
+%
+%  This file is the layout only. All values (programme, date,
+%  students, present/absent) live in data/<programme>.tex
+%
+%  Build:   ./build.sh          (builds mca + msc)
+%           ./build.sh mca      (builds one)
+% =============================================================
+\documentclass[10pt,a4paper]{article}
+
+% ---------- packages ----------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[a4paper,left=10mm,right=10mm,top=11mm,bottom=11mm]{geometry}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{tikz}
+\usepackage{tgtermes}
+\usepackage[scale=0.92]{tgheros}
+
+% -------------------------------------------------------------
+% 1. Paths and which data file to load
+% -------------------------------------------------------------
+\providecommand{\AttendanceProgram}{mca}          % overridden on the command line
+\providecommand{\LogoRajagiri}{../../Assets/RCSS_crn.png}
+\providecommand{\LogoCstar}{../../Assets/CSTAR_LOGO_NO_BG.png}
+
+% -------------------------------------------------------------
+% 2. Colours - restyle the whole document from here
+% -------------------------------------------------------------
+\definecolor{attgreen}{HTML}{14532D}      % headings, page frame, table header
+\definecolor{attpresentfg}{HTML}{0B6B34}  % PRESENT text
+\definecolor{attpresentbg}{HTML}{D8F3E1}  % PRESENT cell
+\definecolor{attabsentfg}{HTML}{B03A2E}   % ABSENT text
+\definecolor{attabsentbg}{HTML}{F9DAD5}   % ABSENT cell
+\definecolor{attrowgray}{HTML}{F1F1F1}    % zebra row
+\definecolor{attsummarybg}{HTML}{FAF6EC}  % summary label band
+\definecolor{attrule}{HTML}{8FAF9B}       % table hairlines
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+
+% -------------------------------------------------------------
+% 3. Data-entry commands (used by the files in data/)
+% -------------------------------------------------------------
+\def\TheProgramme{}
+\def\TheRollPrefix{}
+\def\TheBatch{}
+\def\TheSemester{}
+\def\TheDate{}
+\def\TheCourse{}
+\def\TheFaculty{}
+\def\TheCollege{}
+\def\TheDepartment{}
+\def\TheLogoLeft{}
+\def\TheLogoRight{}
+\newcommand{\AttendanceProgramme}[1]{\def\TheProgramme{#1}}
+\newcommand{\AttendanceRollPrefix}[1]{\def\TheRollPrefix{#1}}
+\newcommand{\AttendanceBatch}[1]{\def\TheBatch{#1}}
+\newcommand{\AttendanceSemester}[1]{\def\TheSemester{#1}}
+\newcommand{\AttendanceDate}[1]{\def\TheDate{#1}}
+\newcommand{\AttendanceCourse}[1]{\def\TheCourse{#1}}
+\newcommand{\AttendanceFaculty}[1]{\def\TheFaculty{#1}}
+\newcommand{\AttendanceCollege}[1]{\def\TheCollege{#1}}
+\newcommand{\AttendanceDepartment}[1]{\def\TheDepartment{#1}}
+\newcommand{\AttendanceLogoLeft}[1]{\def\TheLogoLeft{#1}}
+\newcommand{\AttendanceLogoRight}[1]{\def\TheLogoRight{#1}}
+
+% Prints a logo only when the file exists, so a fresh department can start
+% without inheriting anyone's crests.
+\newcommand{\AttendanceLogo}[2]{%
+  \ifx#1\empty\else
+    \IfFileExists{#1}{\includegraphics[height=#2]{#1}}{}%
+  \fi
+}
+
+% -------------------------------------------------------------
+% 4. Student list machinery
+%    \AttendanceStudent{Name}{P}   -> present
+%    \AttendanceStudent{Name}{A}   -> absent
+% -------------------------------------------------------------
+\ExplSyntaxOn
+
+\seq_new:N \g__att_names_seq
+\seq_new:N \g__att_status_seq
+
+\int_new:N \g__att_total_int
+\int_new:N \g__att_present_int
+\int_new:N \g__att_absent_int
+\int_new:N \l__att_left_int
+\int_new:N \l__att_right_int
+\int_new:N \l__att_rowcolor_start_int
+\tl_new:N  \l__att_rate_tl
+\fp_new:N  \l__att_stretch_fp
+\tl_new:N  \l__att_rows_tl
+
+\NewDocumentCommand{\AttendanceStudent}{m m}
+  {
+    \seq_gput_right:Nn \g__att_names_seq {#1}
+    \tl_if_blank:nTF {#2}
+      { \seq_gput_right:Nn \g__att_status_seq {P} }
+      { \seq_gput_right:Nx \g__att_status_seq { \str_uppercase:n {#2} } }
+  }
+
+% ---- totals, column split and row height (runs before the page) ----
+\cs_new_protected:Npn \__att_compute:
+  {
+    \int_gset:Nn \g__att_total_int { \seq_count:N \g__att_names_seq }
+    \int_gzero:N \g__att_present_int
+    \seq_map_inline:Nn \g__att_status_seq
+      { \str_if_eq:eeT {##1} {P} { \int_gincr:N \g__att_present_int } }
+    \int_gset:Nn \g__att_absent_int
+      { \g__att_total_int - \g__att_present_int }
+
+    % two columns: left gets the extra student when the count is odd
+    \int_set:Nn \l__att_left_int
+      { \int_div_truncate:nn { \g__att_total_int + 1 } { 2 } }
+    \int_set:Nn \l__att_right_int
+      { \g__att_total_int - \l__att_left_int }
+
+    \fp_set:Nn \l_tmpa_fp
+      { round( 100 * \g__att_present_int / \g__att_total_int, 1 ) }
+    \tl_set:Nx \l__att_rate_tl { \fp_to_decimal:N \l_tmpa_fp }
+
+    % stretch the rows to fill the page, but never past ~9mm per row
+    \fp_set:Nn \l__att_stretch_fp
+      { min(3.0, max(1, 152 / ( \l__att_left_int * 2.96 ))) }
+  }
+\AtBeginDocument { \__att_compute: }
+
+% ---- public display macros ----
+\NewDocumentCommand{\TotalEnrolled}{} { \int_use:N \g__att_total_int }
+\NewDocumentCommand{\TotalPresent}{}  { \int_use:N \g__att_present_int }
+\NewDocumentCommand{\TotalAbsent}{}   { \int_use:N \g__att_absent_int }
+\NewDocumentCommand{\AttendanceRate}{} { \l__att_rate_tl }
+
+% ---- table building blocks ----
+\cs_new:Npn \__att_pad:n #1
+  {
+    \prg_replicate:nn { \int_max:nn { 0 } { 3 - \str_count:n {#1} } } {0}
+    #1
+  }
+
+\cs_new:Npn \__att_head_font:      { \sffamily\bfseries\fontsize{8}{9}\selectfont }
+\cs_new:Npn \__att_body_font:      { \sffamily\fontsize{8}{9}\selectfont }
+\cs_new:Npn \__att_status_font:    { \sffamily\bfseries\fontsize{7.4}{8}\selectfont }
+
+\cs_new_protected:Npn \__att_status_cell:n #1
+  {
+    \str_if_eq:eeTF {#1} {P}
+      { \cellcolor{attpresentbg}
+        \textcolor{attpresentfg}{ \__att_status_font: PRESENT } }
+      {
+        \str_if_eq:eeTF {#1} {A}
+          { \cellcolor{attabsentbg}
+            \textcolor{attabsentfg}{ \__att_status_font: ABSENT } }
+          { \cellcolor{white} }
+      }
+  }
+
+\cs_new_protected:Npn \__att_row:nn #1 #2   % #1 = serial/roll number, #2 = seq index
+  {
+    \int_if_odd:nT {#1} { \cellcolor{attrowgray} } #1 &
+    \int_if_odd:nT {#1} { \cellcolor{attrowgray} }
+      \TheRollPrefix \__att_pad:n {#2} &
+    \int_if_odd:nT {#1} { \cellcolor{attrowgray} }
+      \seq_item:Nn \g__att_names_seq {#2} &
+    \__att_status_cell:n { \seq_item:Nn \g__att_status_seq {#2} }
+    \\ \hline
+  }
+
+\cs_new_protected:Npn \__att_table:nn #1 #2  % #1 = first index, #2 = row count
+  {
+    \__att_body_font:
+    \setlength{\tabcolsep}{1.5pt}
+    \renewcommand{\arraystretch}{\fp_use:N \l__att_stretch_fp}
+    % Build the rows first: a \noalign inside a loop group leaves a
+    % phantom empty row at the bottom of the table.
+    \tl_clear:N \l__att_rows_tl
+    \int_step_inline:nnnn {#1} {1} { \int_eval:n { #1 + #2 - 1 } }
+      {
+        \tl_put_right:Nx \l__att_rows_tl
+          { \exp_not:N \__att_row:nn {##1} {##1} }
+      }
+    \begin{tabular}
+      {
+        | >{\centering\arraybackslash} m{10mm}
+        | >{\centering\arraybackslash} m{13mm}
+        | >{\raggedright\arraybackslash} m{47mm}
+        | >{\centering\arraybackslash} m{17mm} |
+      }
+      \arrayrulecolor{attrule}
+      \hline
+      \rowcolor{attgreen}
+      \textcolor{white}{\__att_head_font: Sl.~No.} &
+      \textcolor{white}{\__att_head_font: Roll~No.} &
+      \textcolor{white}{\__att_head_font: Student~Name} &
+      \textcolor{white}{\__att_head_font: Status} \\
+      \hline
+      \tl_use:N \l__att_rows_tl
+    \end{tabular}
+  }
+
+\NewDocumentCommand{\AttendanceTableLeft}{}
+  {
+    \int_set:Nn \l__att_rowcolor_start_int {2}
+    \__att_table:nn {1} { \l__att_left_int }
+  }
+\NewDocumentCommand{\AttendanceTableRight}{}
+  {
+    % continue the zebra striping from the left column
+    \int_if_even:nTF { \l__att_left_int }
+      { \int_set:Nn \l__att_rowcolor_start_int {2} }
+      { \int_set:Nn \l__att_rowcolor_start_int {3} }
+    \__att_table:nn
+      { \int_eval:n { \l__att_left_int + 1 } }
+      { \l__att_right_int }
+  }
+
+\ExplSyntaxOff
+
+% -------------------------------------------------------------
+% 5. Load the values for this report
+% -------------------------------------------------------------
+\input{data/\AttendanceProgram.tex}
+
+% -------------------------------------------------------------
+% 6. Page frame (double green border)
+% -------------------------------------------------------------
+\AddToHook{shipout/background}{%
+  \begin{tikzpicture}[remember picture,overlay]
+    \draw[attgreen,line width=1.1pt]
+      ([xshift=5mm,yshift=-5mm]current page.north west) rectangle
+      ([xshift=-5mm,yshift=5mm]current page.south east);
+    \draw[attgreen,line width=0.35pt]
+      ([xshift=7.2mm,yshift=-7.2mm]current page.north west) rectangle
+      ([xshift=-7.2mm,yshift=7.2mm]current page.south east);
+  \end{tikzpicture}%
+}
+
+\begin{document}
+
+% ------------------------------ header ------------------------------
+\noindent
+\begin{minipage}[c]{30mm}
+  \AttendanceLogo{\TheLogoLeft}{28mm}
+\end{minipage}\hfill
+\begin{minipage}[c]{118mm}
+  \centering
+  {\fontsize{11.5}{13}\selectfont\scshape
+     \TheCollege\par}
+  \vspace{0.8mm}
+  {\fontsize{11}{13}\selectfont\scshape
+     \underline{\TheDepartment}\par}
+  \vspace{2.4mm}
+  {\fontsize{21}{24}\selectfont\bfseries DAILY ATTENDANCE REPORT\par}
+  \vspace{2mm}
+  {\fontsize{12.5}{15}\selectfont\bfseries\MakeUppercase{\TheDate}\par}
+\end{minipage}\hfill
+\begin{minipage}[c]{30mm}
+  \raggedleft\AttendanceLogo{\TheLogoRight}{26mm}
+\end{minipage}
+
+\vspace{2mm}
+{\color{attgreen}\rule{\linewidth}{0.9pt}}
+\vspace{3.5mm}
+
+% ------------------------------ summary ------------------------------
+\noindent
+\begingroup
+\setlength{\tabcolsep}{1.5pt}
+\begin{tabular}
+  {
+    | >{\centering\arraybackslash} m{46.5mm}
+    | >{\centering\arraybackslash} m{46.5mm}
+    | >{\centering\arraybackslash} m{46.5mm}
+    | >{\centering\arraybackslash} m{46.5mm} |
+  }
+  \arrayrulecolor{attrule}\hline
+  \rowcolor{attsummarybg}
+  {\fontsize{9.5}{11}\selectfont Total Enrolled Strength} &
+  {\fontsize{9.5}{11}\selectfont Total Present} &
+  {\fontsize{9.5}{11}\selectfont Total Absent} &
+  {\fontsize{9.5}{11}\selectfont Attendance Rate} \\ \hline
+  {\fontsize{22}{26}\selectfont\bfseries \TotalEnrolled} &
+  {\fontsize{22}{26}\selectfont\bfseries \TotalPresent} &
+  {\fontsize{22}{26}\selectfont\bfseries\textcolor{attabsentfg}{\TotalAbsent}} &
+  {\fontsize{22}{26}\selectfont\bfseries\textcolor{attpresentfg}{\AttendanceRate\%}} \\
+  \hline
+\end{tabular}
+\endgroup
+
+\vspace{3mm}
+
+% ------------------------------ programme info ------------------------------
+\noindent
+\begin{minipage}[t]{95mm}
+  {\fontsize{10.5}{13}\selectfont
+   Programme : \TheProgramme\par
+   \vspace{1.2mm}
+   Batch : \TheBatch\ \ {\color{attrule}|}\ \ Semester : \TheSemester\par}
+\end{minipage}\hfill
+\begin{minipage}[t]{92mm}
+  {\fontsize{10.5}{13}\selectfont
+   Course / Subject : \underline{\makebox[58mm][l]{\TheCourse}}\par
+   \vspace{1.2mm}
+   Faculty : \underline{\makebox[64mm][l]{\TheFaculty}}\par}
+\end{minipage}
+
+\vspace{3.5mm}
+
+% ------------------------------ attendance table ------------------------------
+\noindent
+\begin{minipage}[t]{92mm}
+  \AttendanceTableLeft
+\end{minipage}\hfill
+\begin{minipage}[t]{92mm}
+  \AttendanceTableRight
+\end{minipage}
+
+\vfill
+
+% ------------------------------ signatures ------------------------------
+\noindent
+\begin{minipage}[t]{90mm}
+  {\fontsize{10}{12}\selectfont Prepared by : \rule[-1mm]{45mm}{0.4pt}}\\[1mm]
+  \hspace*{26mm}{\fontsize{9}{11}\selectfont (Class Coordinator)}
+\end{minipage}\hfill
+\begin{minipage}[t]{90mm}
+  {\fontsize{10}{12}\selectfont Verified by : \rule[-1mm]{45mm}{0.4pt}}\\[1mm]
+  \hspace*{26mm}{\fontsize{9}{11}\selectfont (Faculty Signature)}
+\end{minipage}
+
+\end{document}

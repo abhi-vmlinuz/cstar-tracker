@@ -1,0 +1,7 @@
+/target
+/templates/data/*.tex
+!/templates/data/.gitkeep
+/templates/*.aux
+/templates/*.log
+/templates/*.out
+/templates/attendance-*.pdf
