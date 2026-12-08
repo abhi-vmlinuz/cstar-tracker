@@ -21,12 +21,21 @@ Needs Rust, `pdflatex` (TeX Live) and bash.
 ```sh
 git clone git@github.com:abhi-vmlinuz/cstar-tracker.git
 cd cstar-tracker
-sudo make install          # /usr/local/bin/cstar-tracker
-# or: make install PREFIX=$HOME/.local
+make build
+sudo make install-only     # /usr/local/bin/cstar-tracker
+
+# user-local, no root:
+make install PREFIX=$HOME/.local
 ```
 
-`make` targets: `build`, `check`, `test`, `lint`, `install`, `uninstall`,
-`clean`, `run`.
+`make` targets: `build`, `check`, `test`, `lint`, `install`, `install-only`,
+`uninstall`, `clean`, `run`.
+
+`install` builds then copies; `install-only` copies an existing binary. Under
+`sudo`, use `install-only` so Cargo never writes into `target/` as root.
+`PREFIX` is absolute (`/usr/local` by default), so `sudo` does not redirect it
+to root's home. `PREFIX=$HOME/.local` is expanded by your shell before `sudo`
+ever sees it, but there is no reason to elevate for a directory you own.
 
 ---
 

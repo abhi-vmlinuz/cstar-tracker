@@ -2,7 +2,7 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 BIN    := target/release/cstar-tracker
 
-.PHONY: all build check test lint install uninstall clean run
+.PHONY: all build check test lint install install-only uninstall clean run
 
 all: build
 
@@ -18,9 +18,15 @@ test:
 lint:
 	cargo clippy --all-targets -- -D warnings
 
-# `sudo make install` for a system-wide binary, or
-# `make install PREFIX=$(HOME)/.local` for a user-local one.
-install: build
+# Build as yourself, then elevate only the copy:
+#   make build && sudo make install-only
+# For a user-local prefix no root is needed:
+#   make install PREFIX=$(HOME)/.local
+install: build install-only
+
+# Only copies the already-built binary; safe under sudo.
+install-only:
+	@test -x "$(BIN)" || { echo "error: $(BIN) missing - run make build first" >&2; exit 1; }
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 0755 "$(BIN)" "$(DESTDIR)$(BINDIR)/cstar-tracker"
 
