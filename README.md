@@ -419,6 +419,7 @@ cd <workspace>/Templates/AttendanceReport
 | `... is not a directory` | `workspace` or `attendance_dir` points at a file |
 | `... already exists (pass --force to overwrite)` | a report for that date is already generated |
 | build fails with `File ... not found` | a logo path is wrong; set it to `""` to rule that out |
+| build fails with `File ... .sty not found` | a TeX package is missing; run `make doctor` to see which |
 | logo not showing | path is relative to `template_dir`, not the workspace; check the extension (PNG/JPEG/PDF) |
 | ambiguous name | use more of the name, or edit the markdown; the error lists the candidates |
 
