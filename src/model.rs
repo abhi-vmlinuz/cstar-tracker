@@ -11,6 +11,12 @@ pub struct Cohort {
 }
 
 impl Cohort {
+    /// File-name token for this cohort's PDF: uppercase alphanumerics only,
+    /// so `MCA` stays `MCA` and `M.Sc` becomes `MSC`.
+    pub fn file_token(&self) -> String {
+        file_token(&self.prefix)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.key.is_empty()
             || !self
@@ -30,6 +36,20 @@ impl Cohort {
             return Err(format!("cohort {:?} needs a roll prefix", self.key));
         }
         Ok(())
+    }
+}
+
+/// Uppercase, alphanumeric file token: `MCA` -> `MCA`, `M.Sc` -> `MSC`.
+pub fn file_token(prefix: &str) -> String {
+    let token: String = prefix
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_uppercase())
+        .collect();
+    if token.is_empty() {
+        "REPORT".into()
+    } else {
+        token
     }
 }
 
@@ -127,5 +147,12 @@ mod tests {
             prefix: "MCA".into(),
         };
         assert_eq!(student.roll(), "MCA003");
+    }
+
+    #[test]
+    fn file_tokens_strip_punctuation() {
+        assert_eq!(file_token("MCA"), "MCA");
+        assert_eq!(file_token("M.Sc"), "MSC");
+        assert_eq!(file_token(""), "REPORT");
     }
 }

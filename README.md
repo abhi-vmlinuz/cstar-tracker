@@ -104,10 +104,12 @@ What `init` writes:
 | `<workspace>/Templates/AttendanceReport/` | LaTeX layout + build scripts + `data/` |
 | `<workspace>/Attendance/` | created if missing |
 
-`init` never overwrites existing template files. That protects local edits,
-but it also means upgrading the tool does not upgrade an installed template —
-delete `Templates/AttendanceReport/` and re-run `init` if you want the new one.
-The config is also left alone unless you pass `--force`.
+`init` never overwrites existing template files unless you pass
+`--force-templates`. That protects local edits, but it also means upgrading the
+tool does not upgrade an installed template by default. The config is left
+alone unless you pass `--force`, and an existing `students.csv` is kept (a
+`--from-csv` import replaces it). The config and seed are written atomically,
+so an interrupted `init` never leaves a truncated file.
 
 `--config FILE` writes the config somewhere else; `--workspace DIR` points at a
 directory other than the current one.
@@ -260,6 +262,9 @@ cstar-tracker --absent "Siddharth,Ann maria"
 cstar-tracker --dry-run --absent-file Attendance/12-08-2026.md
 ```
 
+A non-interactive run refuses to overwrite an existing report for the same
+date; pass `--force` to regenerate it.
+
 The markdown reader takes `- Name` or `* Name` bullets, grouped or not. An
 `--absent-file` path is tried relative to the current directory first, then to
 the workspace. Names are resolved against the seed with prefix, Levenshtein and
@@ -328,6 +333,9 @@ cd <workspace>/Templates/AttendanceReport
 | `cannot read ...config.toml` | run `cstar-tracker init` or pass `--config` |
 | `no attendance_report.tex` | `template_dir` is wrong or `init` was never run for this workspace |
 | `no students for programme` | seed is header-only or a cohort has no rows |
+| `cohort prefixes ... produce the same report file name` | the two cohorts need distinct `prefix` values |
+| `... is not a directory` | `workspace` or `attendance_dir` points at a file |
+| `... already exists (pass --force to overwrite)` | a report for that date is already generated |
 | build fails with `File ... not found` | a logo path is wrong; set it to `""` to rule that out |
 | logo not showing | path is relative to `template_dir`, not the workspace; check the extension (PNG/JPEG/PDF) |
 | ambiguous name | use more of the name, or edit the markdown; the error lists the candidates |
