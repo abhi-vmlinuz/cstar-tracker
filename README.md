@@ -435,6 +435,7 @@ src/app.rs        selection state, counts, key handling
 src/ui.rs         ratatui rendering
 src/generate.rs   LaTeX data files, PDF build, markdown
 templates/        attendance_report.tex, build.sh, make-absentees.sh
+scripts/          check-deps.sh (make doctor)
 examples/         sample seed
 ```
 
