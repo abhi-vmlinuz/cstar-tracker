@@ -29,13 +29,69 @@ make install PREFIX=$HOME/.local
 ```
 
 `make` targets: `build`, `check`, `test`, `lint`, `install`, `install-only`,
-`uninstall`, `clean`, `run`.
+`uninstall`, `clean`, `run`, `doctor`.
 
 `install` builds then copies; `install-only` copies an existing binary. Under
 `sudo`, use `install-only` so Cargo never writes into `target/` as root.
 `PREFIX` is absolute (`/usr/local` by default), so `sudo` does not redirect it
 to root's home. `PREFIX=$HOME/.local` is expanded by your shell before `sudo`
 ever sees it, but there is no reason to elevate for a directory you own.
+
+---
+
+## Installing on another machine
+
+The LaTeX template and the build scripts are compiled into the binary
+(`include_str!`), so a new machine only needs the binary, TeX Live and bash.
+You never copy `templates/` by hand: `init` writes the embedded copies into the
+workspace.
+
+### 1. Check what is missing
+
+```sh
+bash scripts/check-deps.sh          # runtime: pdflatex, shell tools, LaTeX packages
+bash scripts/check-deps.sh --build  # also: cargo, rustc, make, install
+```
+
+or `make doctor`. It prints `ok`/`MISSING` per dependency and exits non-zero if
+anything is missing.
+
+### 2. Install the dependencies
+
+| Need | Fedora | Debian / Ubuntu | Arch |
+|---|---|---|---|
+| Rust | `sudo dnf install rust cargo` | `sudo apt install cargo rustc` | `sudo pacman -S rustup` |
+| TeX | `sudo dnf install texlive-scheme-basic texlive-collection-latexextra texlive-pgf texlive-tex-gyre` | `sudo apt install texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-pictures texlive-fonts-recommended texlive-fonts-extra` | `sudo pacman -S texlive-basic texlive-latex texlive-latexrecommended texlive-latexextra texlive-pictures texlive-fontsextra` |
+| Shell tools | preinstalled | `sudo apt install bash coreutils findutils gawk sed` | preinstalled |
+
+Only Fedora has been tested end to end; the other columns are the usual package
+names. If one differs, ask the package manager which package ships the file
+`check-deps.sh` reports missing:
+
+```sh
+dnf provides '*/geometry.sty'
+apt-file search geometry.sty
+pacman -F geometry.sty
+```
+
+The template needs `article`, `geometry`, `graphicx`, `xcolor`, `colortbl`,
+`array`, `tabularx`, `tikz` and the TeX Gyre Termes/Heros fonts (`tgtermes`,
+`tgheros`).
+
+### 3. Build, install, initialise
+
+```sh
+make build
+sudo make install-only             # or: make install PREFIX=$HOME/.local
+
+cd /path/to/department-repo
+cstar-tracker init --workspace .
+cstar-tracker --dry-run
+```
+
+Nothing else is tied to the machine: the config lives in
+`~/.config/cstar-tracker/`, the template and the reports live in the workspace,
+so copying those two locations reproduces the setup exactly.
 
 ---
 
