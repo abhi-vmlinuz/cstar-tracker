@@ -135,6 +135,15 @@ pub fn load(path: &Path) -> Result<Config, String> {
             cohorts[0].key
         ));
     }
+    if cohorts[0].file_token() == cohorts[1].file_token() {
+        return Err(format!(
+            "{}: cohort prefixes {:?} and {:?} produce the same report file name {:?}",
+            path.display(),
+            cohorts[0].prefix,
+            cohorts[1].prefix,
+            cohorts[0].file_token()
+        ));
+    }
 
     let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let workspace = resolve(&expand_tilde(raw.workspace), config_dir);
@@ -158,6 +167,12 @@ pub fn load(path: &Path) -> Result<Config, String> {
         return Err(format!(
             "{}: no attendance_report.tex (run `cstar-tracker init` with this workspace)",
             template_dir.display()
+        ));
+    }
+    if attendance_dir.exists() && !attendance_dir.is_dir() {
+        return Err(format!(
+            "{}: attendance_dir exists but is not a directory",
+            attendance_dir.display()
         ));
     }
     if !students.is_file() {
@@ -311,9 +326,16 @@ pub struct InitOptions {
     pub workspace: PathBuf,
     pub from_csv: Option<PathBuf>,
     pub force: bool,
+    pub force_templates: bool,
 }
 
 pub fn init(options: &InitOptions) -> Result<Vec<String>, String> {
+    if options.config_path.is_dir() {
+        return Err(format!(
+            "{} is a directory, not a config file",
+            options.config_path.display()
+        ));
+    }
     if options.config_path.exists() && !options.force {
         return Err(format!(
             "{} already exists (use --force to overwrite)",
@@ -327,6 +349,20 @@ pub fn init(options: &InitOptions) -> Result<Vec<String>, String> {
             options.workspace.display()
         )
     })?;
+    if !workspace.is_dir() {
+        return Err(format!(
+            "workspace {} is not a directory",
+            workspace.display()
+        ));
+    }
+
+    let cohorts = default_cohorts();
+    // Validate the seed before touching the filesystem, so a bad file leaves
+    // no half-initialised config directory behind.
+    let imported = match &options.from_csv {
+        Some(source) => Some(parse_students(source, &cohorts)?),
+        None => None,
+    };
 
     let config_dir = options
         .config_path
@@ -336,35 +372,44 @@ pub fn init(options: &InitOptions) -> Result<Vec<String>, String> {
     fs::create_dir_all(&config_dir)
         .map_err(|e| format!("cannot create {}: {e}", config_dir.display()))?;
 
-    let cohorts = default_cohorts();
     let students_path = config_dir.join("students.csv");
-
-    if let Some(source) = &options.from_csv {
-        // Validate before writing anything, then store a normalised CSV so a
-        // TSV or CRLF source does not leave a seed the loader cannot read.
-        let parsed = parse_students(source, &cohorts)?;
-        write_seed(&students_path, &parsed, &cohorts)?;
-    } else if !students_path.exists() {
-        fs::write(&students_path, "programme,name\n")
-            .map_err(|e| format!("cannot write {}: {e}", students_path.display()))?;
-    }
+    let students_note = match &imported {
+        Some(parsed) => {
+            write_seed(&students_path, parsed, &cohorts)?;
+            format!(
+                "students: {} ({} imported)",
+                students_path.display(),
+                parsed.len()
+            )
+        }
+        None if students_path.exists() => {
+            format!("students: {} (kept existing)", students_path.display())
+        }
+        None => {
+            write_atomic(&students_path, b"programme,name\n")?;
+            format!(
+                "students: {} (empty seed - add students or run import)",
+                students_path.display()
+            )
+        }
+    };
 
     let template_dir = workspace.join("Templates/AttendanceReport");
-    let mut messages = Vec::new();
-    install_templates(&template_dir)?;
-    messages.push(format!("template: {}", template_dir.display()));
+    let template_note = install_templates(&template_dir, options.force_templates)?;
 
     let attendance_dir = workspace.join("Attendance");
     fs::create_dir_all(&attendance_dir)
         .map_err(|e| format!("cannot create {}: {e}", attendance_dir.display()))?;
 
     let config_text = render_config(&workspace, &cohorts);
-    fs::write(&options.config_path, config_text)
-        .map_err(|e| format!("cannot write {}: {e}", options.config_path.display()))?;
-    messages.push(format!("config:   {}", options.config_path.display()));
-    messages.push(format!("students: {}", students_path.display()));
-    messages.push(format!("output:   {}", attendance_dir.display()));
-    Ok(messages)
+    write_atomic(&options.config_path, config_text.as_bytes())?;
+
+    Ok(vec![
+        format!("config:   {}", options.config_path.display()),
+        students_note,
+        template_note,
+        format!("output:   {}", attendance_dir.display()),
+    ])
 }
 
 fn default_cohorts() -> [Cohort; 2] {
@@ -382,38 +427,71 @@ fn default_cohorts() -> [Cohort; 2] {
     ]
 }
 
-fn install_templates(template_dir: &Path) -> Result<(), String> {
+fn install_templates(template_dir: &Path, force: bool) -> Result<String, String> {
     fs::create_dir_all(template_dir.join("data"))
         .map_err(|e| format!("cannot create {}: {e}", template_dir.display()))?;
 
-    write_if_missing(
-        &template_dir.join("attendance_report.tex"),
-        TEMPLATE_TEX,
-        false,
-    )?;
-    write_if_missing(&template_dir.join("build.sh"), BUILD_SH, true)?;
-    write_if_missing(&template_dir.join("make-absentees.sh"), ABSENTEES_SH, true)?;
+    let files = [
+        ("attendance_report.tex", TEMPLATE_TEX, false),
+        ("build.sh", BUILD_SH, true),
+        ("make-absentees.sh", ABSENTEES_SH, true),
+    ];
+    let mut written = 0;
+    let mut kept = 0;
+    for (name, content, executable) in files {
+        let path = template_dir.join(name);
+        if path.exists() && !force {
+            kept += 1;
+            continue;
+        }
+        write_atomic(&path, content.as_bytes())?;
+        if executable {
+            set_executable(&path)?;
+        }
+        written += 1;
+    }
+
+    let hint = if kept > 0 && !force {
+        " (pass --force-templates to upgrade)"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "template: {} ({written} written, {kept} kept){hint}",
+        template_dir.display()
+    ))
+}
+
+fn set_executable(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path)
+            .map_err(|e| format!("cannot stat {}: {e}", path.display()))?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions)
+            .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
-fn write_if_missing(path: &Path, content: &str, executable: bool) -> Result<(), String> {
-    if path.exists() {
-        return Ok(());
-    }
-    fs::write(path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    if executable {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(path)
-                .map_err(|e| format!("cannot stat {}: {e}", path.display()))?
-                .permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(path, permissions)
-                .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
-        }
-    }
-    Ok(())
+/// Write through a sibling temp file and rename, so an interrupted run never
+/// leaves a truncated config or seed behind.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    fs::write(&temp, bytes).map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
+    fs::rename(&temp, path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("cannot write {}: {e}", path.display())
+    })
 }
 
 fn render_config(workspace: &Path, cohorts: &[Cohort; 2]) -> String {
@@ -473,22 +551,25 @@ pub fn import(config_path: &Path, source: &Path) -> Result<usize, String> {
 /// Serialise the validated list back to a canonical CSV. The destination is
 /// only touched after parsing succeeded.
 fn write_seed(path: &Path, students: &[Student], cohorts: &[Cohort; 2]) -> Result<(), String> {
-    let mut writer =
-        csv::Writer::from_path(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    writer
-        .write_record(["programme", "name"])
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    for student in students {
+    let mut buffer = Vec::new();
+    {
+        let mut writer = csv::Writer::from_writer(&mut buffer);
         writer
-            .write_record([
-                cohorts[student.programme.slot()].key.as_str(),
-                student.name.as_str(),
-            ])
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            .write_record(["programme", "name"])
+            .map_err(|e| format!("cannot encode seed for {}: {e}", path.display()))?;
+        for student in students {
+            writer
+                .write_record([
+                    cohorts[student.programme.slot()].key.as_str(),
+                    student.name.as_str(),
+                ])
+                .map_err(|e| format!("cannot encode seed for {}: {e}", path.display()))?;
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("cannot encode seed for {}: {e}", path.display()))?;
     }
-    writer
-        .flush()
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    write_atomic(path, &buffer)
 }
 
 #[cfg(test)]
@@ -545,5 +626,111 @@ mod tests {
         let error = parse_students(&path, &cohorts()).unwrap_err();
         assert!(error.contains("no students"), "{error}");
         let _ = fs::remove_file(path);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("cstar_{}_{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn init_options(workspace: &Path, config: &Path) -> InitOptions {
+        InitOptions {
+            config_path: config.to_path_buf(),
+            workspace: workspace.to_path_buf(),
+            from_csv: None,
+            force: false,
+            force_templates: false,
+        }
+    }
+
+    #[test]
+    fn init_creates_the_layout_and_protects_existing_files() {
+        let dir = temp_dir("init_layout");
+        let workspace = dir.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let config = dir.join("config/config.toml");
+
+        init(&init_options(&workspace, &config)).unwrap();
+        assert!(config.is_file());
+        assert!(dir.join("config/students.csv").is_file());
+        assert!(workspace
+            .join("Templates/AttendanceReport/attendance_report.tex")
+            .is_file());
+        assert!(workspace
+            .join("Templates/AttendanceReport/build.sh")
+            .is_file());
+        assert!(workspace.join("Attendance").is_dir());
+
+        // Second run refuses unless forced.
+        let error = init(&init_options(&workspace, &config)).unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+
+        // Forced run rewrites the config but keeps local template edits.
+        let template = workspace.join("Templates/AttendanceReport/attendance_report.tex");
+        fs::write(&template, "local edit").unwrap();
+        let mut forced = init_options(&workspace, &config);
+        forced.force = true;
+        init(&forced).unwrap();
+        assert_eq!(fs::read_to_string(&template).unwrap(), "local edit");
+
+        let mut upgrade = init_options(&workspace, &config);
+        upgrade.force = true;
+        upgrade.force_templates = true;
+        init(&upgrade).unwrap();
+        assert_ne!(fs::read_to_string(&template).unwrap(), "local edit");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn init_rejects_a_file_as_workspace() {
+        let dir = temp_dir("init_file_ws");
+        let file = dir.join("not-a-dir");
+        fs::write(&file, "x").unwrap();
+        let error = init(&init_options(&file, &dir.join("config.toml"))).unwrap_err();
+        assert!(error.contains("not a directory"), "{error}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn init_validates_the_seed_before_writing() {
+        let dir = temp_dir("init_bad_seed");
+        let source = temp_csv("cstar_init_bad.csv", "programme,name\nBSc,Someone\n");
+        let mut options = init_options(&dir, &dir.join("config.toml"));
+        options.from_csv = Some(source.clone());
+
+        let error = init(&options).unwrap_err();
+        assert!(error.contains("unknown programme"), "{error}");
+        assert!(!dir.join("config.toml").exists());
+        assert!(!dir.join("students.csv").exists());
+
+        let _ = fs::remove_file(source);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn duplicate_report_tokens_are_rejected() {
+        let dir = temp_dir("dup_tokens");
+        let template = dir.join("Templates/AttendanceReport");
+        fs::create_dir_all(&template).unwrap();
+        fs::write(template.join("attendance_report.tex"), "x").unwrap();
+        fs::write(dir.join("students.csv"), "programme,name\n").unwrap();
+        let config = dir.join("config.toml");
+        fs::write(
+            &config,
+            format!(
+                "workspace = {dir:?}\n\
+                 [[cohorts]]\nkey = \"mca\"\nlabel = \"MCA\"\nprefix = \"MCA\"\n\
+                 [[cohorts]]\nkey = \"msc\"\nlabel = \"MSc\"\nprefix = \"M.C.A\"\n",
+                dir = dir
+            ),
+        )
+        .unwrap();
+
+        let error = load(&config).unwrap_err();
+        assert!(error.contains("same report file name"), "{error}");
+        let _ = fs::remove_dir_all(dir);
     }
 }

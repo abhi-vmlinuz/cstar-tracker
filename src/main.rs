@@ -43,6 +43,7 @@ struct RunArgs {
     absent: Vec<String>,
     absent_file: Option<PathBuf>,
     dry_run: bool,
+    force: bool,
 }
 
 struct InitArgs {
@@ -50,6 +51,7 @@ struct InitArgs {
     workspace: Option<PathBuf>,
     from_csv: Option<PathBuf>,
     force: bool,
+    force_templates: bool,
 }
 
 struct ImportArgs {
@@ -74,6 +76,7 @@ fn run() -> Result<(), String> {
                 workspace,
                 from_csv: args.from_csv,
                 force: args.force,
+                force_templates: args.force_templates,
             })?;
             for message in messages {
                 println!("{message}");
@@ -138,6 +141,18 @@ fn run_session(args: RunArgs) -> Result<(), String> {
         return Ok(());
     }
 
+    if non_interactive && !args.force {
+        let markdown = config
+            .attendance_dir
+            .join(format!("{}-absentees.md", settings.token()));
+        if markdown.exists() {
+            return Err(format!(
+                "{} already exists (pass --force to overwrite)",
+                markdown.display()
+            ));
+        }
+    }
+
     let summary = if non_interactive {
         Some(generate::generate(
             &config,
@@ -156,20 +171,39 @@ fn run_session(args: RunArgs) -> Result<(), String> {
 }
 
 fn parse_args() -> Result<Option<Command>, String> {
-    let mut args = std::env::args().skip(1);
-    let Some(first) = args.next() else {
-        return Ok(Some(Command::Run(default_run_args())));
-    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().cloned().unwrap_or_default();
 
     match first.as_str() {
+        "" => Ok(Some(Command::Run(default_run_args()))),
         "-h" | "--help" | "help" => {
             print_help();
             Ok(None)
         }
-        "init" => parse_init(args).map(Some),
-        "import" => parse_import(args).map(Some),
-        _ => parse_run(std::iter::once(first).chain(args)).map(Some),
+        "-V" | "--version" | "version" => {
+            println!("cstar-tracker {}", env!("CARGO_PKG_VERSION"));
+            Ok(None)
+        }
+        "init" => {
+            if wants_help(&args[1..]) {
+                print_help();
+                return Ok(None);
+            }
+            parse_init(args[1..].iter().cloned()).map(Some)
+        }
+        "import" => {
+            if wants_help(&args[1..]) {
+                print_help();
+                return Ok(None);
+            }
+            parse_import(args[1..].iter().cloned()).map(Some)
+        }
+        _ => parse_run(args.into_iter()).map(Some),
     }
+}
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "-h" || arg == "--help")
 }
 
 fn default_run_args() -> RunArgs {
@@ -179,6 +213,7 @@ fn default_run_args() -> RunArgs {
         absent: Vec::new(),
         absent_file: None,
         dry_run: false,
+        force: false,
     }
 }
 
@@ -208,6 +243,7 @@ fn parse_run(iter: impl Iterator<Item = String>) -> Result<Command, String> {
                 ))
             }
             "--dry-run" => args.dry_run = true,
+            "--force" => args.force = true,
             other => return Err(format!("unknown argument: {other} (try --help)")),
         }
     }
@@ -219,6 +255,7 @@ fn parse_init(iter: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut workspace = None;
     let mut from_csv = None;
     let mut force = false;
+    let mut force_templates = false;
     let mut iter = iter;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -234,6 +271,7 @@ fn parse_init(iter: impl Iterator<Item = String>) -> Result<Command, String> {
                 ))
             }
             "--force" => force = true,
+            "--force-templates" => force_templates = true,
             other => return Err(format!("unknown argument: {other} (try --help)")),
         }
     }
@@ -242,6 +280,7 @@ fn parse_init(iter: impl Iterator<Item = String>) -> Result<Command, String> {
         workspace,
         from_csv,
         force,
+        force_templates,
     }))
 }
 
@@ -340,23 +379,33 @@ fn print_summary(summary: &Summary) {
     println!("\ntotal absent: {}", summary.absent_total());
 }
 
-fn run_tui(app: App, config: &Config, settings: &Settings) -> Result<Option<Summary>, String> {
+/// Restores the terminal on every exit path, including the early `?` returns
+/// between entering raw mode and creating the `Terminal`.
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+    }
+}
+
+fn run_tui(mut app: App, config: &Config, settings: &Settings) -> Result<Option<Summary>, String> {
     install_panic_hook();
     enable_raw_mode().map_err(|e| format!("cannot enable raw mode: {e}"))?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)
+    execute!(io::stdout(), EnterAlternateScreen)
         .map_err(|e| format!("cannot enter alternate screen: {e}"))?;
-    let backend = CrosstermBackend::new(stdout);
+    let _guard = TerminalGuard;
+
+    let backend = CrosstermBackend::new(io::stdout());
     let mut terminal =
         Terminal::new(backend).map_err(|e| format!("cannot open terminal: {e}"))?;
 
-    let mut app = app;
-    let result = event_loop(&mut terminal, &mut app, config, settings);
-
-    let _ = disable_raw_mode();
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
-    let _ = terminal.show_cursor();
-    result
+    event_loop(&mut terminal, &mut app, config, settings)
 }
 
 fn event_loop(
@@ -432,18 +481,22 @@ RUN OPTIONS
   --absent-file FILE   read absentees from a markdown list, no TUI
   --absent \"A,B\"       mark these names absent, no TUI
   --dry-run            resolve the names and print the plan only
+  --force              overwrite reports that already exist for that date
+                       (non-interactive runs refuse by default)
 
 INIT OPTIONS
   --workspace DIR      directory that will hold the template + outputs
   --from-csv FILE      copy and validate a seed file while initialising
   --config FILE        where to write the config (default: above)
   --force              overwrite an existing config
+  --force-templates    overwrite existing LaTeX templates and build scripts
 
 IMPORT
   FILE                 CSV/TSV with `programme,name` columns; row order per
                        programme sets the roll numbers (MCA001, MCA002, ...)
 
-  -h, --help           this text"
+  -h, --help           this text
+  -V, --version        print the version"
     );
 }
 
@@ -466,5 +519,26 @@ mod tests {
         let us = parse_date("12-08-2026").unwrap();
         assert_eq!(iso, us);
         assert!(parse_date("08/12/2026").is_err());
+    }
+
+    #[test]
+    fn run_args_accept_force() {
+        let command = parse_run(["--force", "--dry-run"].into_iter().map(String::from)).unwrap();
+        let Command::Run(args) = command else {
+            panic!("expected a run command");
+        };
+        assert!(args.force);
+        assert!(args.dry_run);
+    }
+
+    #[test]
+    fn init_args_accept_force_templates() {
+        let command = parse_init(["--force", "--force-templates"].into_iter().map(String::from))
+            .unwrap();
+        let Command::Init(args) = command else {
+            panic!("expected an init command");
+        };
+        assert!(args.force);
+        assert!(args.force_templates);
     }
 }
