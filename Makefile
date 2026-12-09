@@ -2,9 +2,12 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 BIN    := target/release/cstar-tracker
 
-.PHONY: all build check test lint install install-only uninstall clean run
+.PHONY: all build check test lint install install-only uninstall clean run doctor
 
 all: build
+
+doctor:
+	bash scripts/check-deps.sh
 
 build:
 	cargo build --release
