@@ -64,6 +64,32 @@ anything is missing.
 | TeX | `sudo dnf install texlive-scheme-basic texlive-collection-latexextra texlive-pgf texlive-tex-gyre` | `sudo apt install texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-pictures texlive-fonts-recommended texlive-fonts-extra` | `sudo pacman -S texlive-basic texlive-latex texlive-latexrecommended texlive-latexextra texlive-pictures texlive-fontsextra` |
 | Shell tools | preinstalled | `sudo apt install bash coreutils findutils gawk sed` | preinstalled |
 
+### Void Linux
+
+Void splits TeX Live into collection packages, so install the collections the
+template actually uses:
+
+```sh
+sudo xbps-install -S rust git make texlive-latexextra texlive-fontsextra
+```
+
+- `rust` provides both `rustc` and `cargo`.
+- `texlive-latexextra` pulls in `texlive-core` and `texlive-pictures`
+  (`tikz`, `xcolor`, `colortbl`, `geometry`, `tabularx`, ...).
+- `texlive-fontsextra` provides the TeX Gyre fonts (`tgtermes`, `tgheros`).
+- `texlive` (the full scheme) also works, but it is several GB.
+- Shell tools (`bash`, `coreutils`, `findutils`, `gawk`, `sed`, `grep`) are
+  part of the base system.
+
+This works on both the glibc and musl variants of Void; musl only changes the
+C library the binary links against. If `check-deps.sh` reports a missing
+`.sty`, find the package that owns it:
+
+```sh
+tlmgr search --file geometry.sty --global     # what TeX Live calls it
+xbps-query -o "$(kpsewhich geometry.sty)"     # which xbps package installed it
+```
+
 Only Fedora has been tested end to end; the other columns are the usual package
 names. If one differs, ask the package manager which package ships the file
 `check-deps.sh` reports missing:
