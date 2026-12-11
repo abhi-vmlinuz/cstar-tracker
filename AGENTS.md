@@ -22,17 +22,15 @@ per clone:
 git config core.hooksPath .githooks
 ```
 
-To enforce it on every repo on the machine, install the same hook globally:
+This is **per-repo opt-in only**. Do not set `core.hooksPath` globally
+(`git config --global`) — injection must happen only in repos that explicitly
+opt in. For a repo without its own `.githooks`, point its local config at a
+hooks directory containing the same `commit-msg` script:
 
 ```sh
-mkdir -p ~/.config/git/hooks
-cp .githooks/commit-msg ~/.config/git/hooks/commit-msg
-chmod +x ~/.config/git/hooks/commit-msg
-git config --global core.hooksPath ~/.config/git/hooks
+# in that repo only:
+git config core.hooksPath ~/.config/git/hooks
 ```
-
-A repo-local `core.hooksPath` overrides the global one; keep both copies of
-the script identical.
 
 ### Before pushing
 
