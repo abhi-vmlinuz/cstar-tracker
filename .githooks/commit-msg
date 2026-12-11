@@ -1,0 +1,29 @@
+#!/bin/sh
+# Ensure every commit is co-authored by both GitHub accounts:
+#   abhi-vmlinuz and darwinXNU
+# Appends any missing Co-authored-by trailers as one block. Idempotent.
+msg_file="$1"
+[ -n "$msg_file" ] && [ -f "$msg_file" ] || exit 0
+
+trailers=""
+while IFS='|' read -r name email; do
+  [ -n "$name" ] || continue
+  if ! grep -iq "^[[:space:]]*co-authored-by:.*<${email}>" "$msg_file"; then
+    trailers="${trailers}Co-authored-by: ${name} <${email}>
+"
+  fi
+done <<EOF
+Abhishek Vincent|104521568+abhi-vmlinuz@users.noreply.github.com
+darwinXNU|306391379+darwinXNU@users.noreply.github.com
+EOF
+[ -n "$trailers" ] || exit 0
+
+# Ensure trailing newline, then one blank line before the trailer block.
+if [ -s "$msg_file" ] && [ "$(tail -c 1 "$msg_file" | wc -l)" -eq 0 ]; then
+  printf '\n' >> "$msg_file"
+fi
+if [ -s "$msg_file" ] && [ -n "$(tail -n 1 "$msg_file")" ]; then
+  printf '\n' >> "$msg_file"
+fi
+printf '%s' "$trailers" >> "$msg_file"
+exit 0

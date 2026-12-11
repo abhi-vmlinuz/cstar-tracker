@@ -445,3 +445,19 @@ make test    # seeding, fuzzy matching, dates, LaTeX escaping
 make lint    # clippy, warnings denied
 cargo run -- --config /tmp/test.toml --date 2026-12-08 --dry-run
 ```
+
+### Co-authored commits
+
+Every commit — by a human or by any agent — must be co-authored by both
+accounts, `abhi-vmlinuz` and `darwinXNU`. A `commit-msg` hook enforces this by
+appending any missing trailer:
+
+```sh
+git config core.hooksPath .githooks   # once per clone
+```
+
+`AGENTS.md` carries the full rule for agents. Verify before pushing:
+
+```sh
+git log -1 --format=%B | grep -i '^Co-authored-by:'
+```
