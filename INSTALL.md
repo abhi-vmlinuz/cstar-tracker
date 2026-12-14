@@ -103,6 +103,34 @@ cstar-tracker --version
 command -v cstar-tracker
 ```
 
+### Shell completions
+
+`install-only` (or `make install-completions` on its own) also installs bash
+and fish completions under the same `PREFIX`:
+
+| Shell | Installed file |
+|---|---|
+| bash | `<prefix>/share/bash-completion/completions/cstar-tracker` |
+| fish | `<prefix>/share/fish/vendor_completions.d/cstar-tracker.fish` |
+
+With `PREFIX=$HOME/.local` both land in `~/.local/share/...`, which
+bash-completion and fish read by default. With the default `/usr/local`,
+bash-completion may not scan that directory; if completions do not appear, add
+this to `~/.bashrc`:
+
+```sh
+source /usr/local/share/bash-completion/completions/cstar-tracker
+```
+
+To install without make:
+
+```sh
+cp completions/cstar-tracker.bash ~/.local/share/bash-completion/completions/cstar-tracker
+cp completions/cstar-tracker.fish ~/.config/fish/completions/cstar-tracker.fish
+```
+
+The completions cover `init`, `import`, `edit` and the run options.
+
 ## 3. Create the workspace
 
 The workspace is the folder that owns the template and the generated reports.
@@ -220,9 +248,10 @@ Or edit the list in a TUI:
 cstar-tracker edit
 ```
 
-↑/↓ move, Enter edits a name, Tab moves a student to the other cohort, `a` adds,
-`d` deletes, `J`/`K` reorder (which renumbers the rolls), `u` undoes and
-Ctrl+S saves. Each save keeps the previous seed as `students.csv.bak`.
+`/` searches, ↑/↓ move, Enter edits a name, Tab moves a student to the other
+cohort, `a` adds, `d` deletes, `J`/`K` reorder (which renumbers the rolls), `u`
+undoes and Ctrl+S saves. Each save keeps the previous seed as
+`students.csv.bak`.
 
 Or edit the seed by hand:
 
@@ -375,7 +404,8 @@ cstar-tracker init --workspace ~/CSTAR --force --force-templates
 `init --force` keeps an existing `students.csv` unless `--from-csv` is passed,
 so the student list is not lost.
 
-Uninstall the binary (use the same `PREFIX` you installed with):
+Uninstall the binary and the completions (use the same `PREFIX` you
+installed with):
 
 ```sh
 sudo make uninstall
