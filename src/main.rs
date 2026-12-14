@@ -680,9 +680,9 @@ IMPORT
 
 EDIT
   Opens the configured seed in a full-screen editor:
-  up/down move, Enter edit name, Tab change programme, a add, d delete,
-  J/K reorder (renumbers rolls), u undo, Ctrl+S save (keeps a .bak copy),
-  Esc quit.
+  / search, up/down move, Enter edit name, Tab change programme, a add,
+  d delete, J/K reorder (renumbers rolls), u undo, Ctrl+S save (commits an
+  open edit first; keeps a .bak copy), Esc quit.
 
   -h, --help           this text
   -V, --version        print the version"
