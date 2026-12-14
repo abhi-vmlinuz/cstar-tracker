@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -128,22 +128,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         cohorts[slot] = cohort;
     }
-    if cohorts[0].key.eq_ignore_ascii_case(&cohorts[1].key) {
-        return Err(format!(
-            "{}: cohort keys must differ (both are {:?})",
-            path.display(),
-            cohorts[0].key
-        ));
-    }
-    if cohorts[0].file_token() == cohorts[1].file_token() {
-        return Err(format!(
-            "{}: cohort prefixes {:?} and {:?} produce the same report file name {:?}",
-            path.display(),
-            cohorts[0].prefix,
-            cohorts[1].prefix,
-            cohorts[0].file_token()
-        ));
-    }
+    validate_cohorts(&cohorts).map_err(|e| format!("{}: {e}", path.display()))?;
 
     let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let workspace = resolve(&expand_tilde(raw.workspace), config_dir);
@@ -240,46 +225,40 @@ pub fn parse_students(path: &Path, cohorts: &[Cohort; 2]) -> Result<Vec<Student>
 
     let mut students = Vec::new();
     let mut numbers = [0usize; 2];
-    let mut seen = HashSet::new();
+    // (cohort slot, uppercased name) -> 1-based row number where it first appeared
+    let mut seen: HashMap<(usize, String), usize> = HashMap::new();
+    // Every problem in the file, so one fix-and-rerun cycle is enough.
+    let mut problems: Vec<String> = Vec::new();
 
     for (row, record) in reader.records().enumerate() {
-        let record = record.map_err(|e| format!("{} row {}: {e}", path.display(), row + 2))?;
+        let row = row + 2; // 1-based, plus the header line
+        let record = record.map_err(|e| format!("{} row {row}: {e}", path.display()))?;
         let programme = record.get(programme_column).unwrap_or("").trim();
         let name = record.get(name_column).unwrap_or("").trim();
         if programme.is_empty() && name.is_empty() {
             continue;
         }
         if name.is_empty() {
-            return Err(format!(
-                "{} row {}: empty student name",
-                path.display(),
-                row + 2
-            ));
+            problems.push(format!("row {row}: empty student name"));
+            continue;
         }
-        let slot = cohorts
-            .iter()
-            .position(|cohort| {
-                cohort.key.eq_ignore_ascii_case(programme)
-                    || cohort.label.eq_ignore_ascii_case(programme)
-            })
-            .ok_or_else(|| {
-                let keys: Vec<&str> = cohorts.iter().map(|c| c.key.as_str()).collect();
-                format!(
-                    "{} row {}: unknown programme {:?} (expected {})",
-                    path.display(),
-                    row + 2,
-                    programme,
-                    keys.join(" / ")
-                )
-            })?;
-
-        if !seen.insert((slot, name.to_uppercase())) {
-            return Err(format!(
-                "{} row {}: duplicate student {:?}",
-                path.display(),
-                row + 2,
-                name
+        let Some(slot) = cohorts.iter().position(|cohort| {
+            cohort.key.eq_ignore_ascii_case(programme)
+                || cohort.label.eq_ignore_ascii_case(programme)
+        }) else {
+            let keys: Vec<&str> = cohorts.iter().map(|c| c.key.as_str()).collect();
+            problems.push(format!(
+                "row {row}: unknown programme {programme:?} (expected {})",
+                keys.join(" / ")
             ));
+            continue;
+        };
+
+        if let Some(first) = seen.insert((slot, name.to_uppercase()), row) {
+            problems.push(format!(
+                "row {row}: duplicate student {name:?} (first seen in row {first})"
+            ));
+            continue;
         }
 
         numbers[slot] += 1;
@@ -293,12 +272,25 @@ pub fn parse_students(path: &Path, cohorts: &[Cohort; 2]) -> Result<Vec<Student>
 
     for (slot, cohort) in cohorts.iter().enumerate() {
         if numbers[slot] == 0 {
-            return Err(format!(
-                "{}: no students for programme {:?}",
-                path.display(),
-                cohort.key
+            problems.push(format!(
+                "no students for programme {:?} (add rows with programme {})",
+                cohort.key, cohort.key
             ));
         }
+    }
+
+    if !problems.is_empty() {
+        return Err(format!(
+            "{} has {} problem{}, nothing was imported:\n{}",
+            path.display(),
+            problems.len(),
+            if problems.len() == 1 { "" } else { "s" },
+            problems
+                .iter()
+                .map(|problem| format!("  {problem}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
     }
 
     Ok(students)
@@ -327,6 +319,10 @@ pub struct InitOptions {
     pub from_csv: Option<PathBuf>,
     pub force: bool,
     pub force_templates: bool,
+    /// Report header text and term. `None` uses the built-in defaults.
+    pub branding: Option<Branding>,
+    /// The two cohorts, in report order. `None` uses the built-in defaults.
+    pub cohorts: Option<[Cohort; 2]>,
 }
 
 pub fn init(options: &InitOptions) -> Result<Vec<String>, String> {
@@ -356,13 +352,15 @@ pub fn init(options: &InitOptions) -> Result<Vec<String>, String> {
         ));
     }
 
-    let cohorts = default_cohorts();
+    let cohorts = options.cohorts.clone().unwrap_or_else(default_cohorts);
+    validate_cohorts(&cohorts)?;
     // Validate the seed before touching the filesystem, so a bad file leaves
     // no half-initialised config directory behind.
     let imported = match &options.from_csv {
         Some(source) => Some(parse_students(source, &cohorts)?),
         None => None,
     };
+    let branding = options.branding.clone().unwrap_or_else(default_branding);
 
     let config_dir = options
         .config_path
@@ -401,7 +399,7 @@ pub fn init(options: &InitOptions) -> Result<Vec<String>, String> {
     fs::create_dir_all(&attendance_dir)
         .map_err(|e| format!("cannot create {}: {e}", attendance_dir.display()))?;
 
-    let config_text = render_config(&workspace, &cohorts);
+    let config_text = render_config(&workspace, &cohorts, &branding);
     write_atomic(&options.config_path, config_text.as_bytes())?;
 
     Ok(vec![
@@ -412,7 +410,48 @@ pub fn init(options: &InitOptions) -> Result<Vec<String>, String> {
     ])
 }
 
-fn default_cohorts() -> [Cohort; 2] {
+/// Header text and term shown on the report. Values are printed verbatim.
+#[derive(Debug, Clone)]
+pub struct Branding {
+    pub batch: String,
+    pub semester: String,
+    pub college: String,
+    pub department: String,
+}
+
+/// Each cohort must be well formed, and the two must be distinguishable by
+/// key and by PDF file name.
+pub fn validate_cohorts(cohorts: &[Cohort; 2]) -> Result<(), String> {
+    for cohort in cohorts {
+        cohort.validate()?;
+    }
+    if cohorts[0].key.eq_ignore_ascii_case(&cohorts[1].key) {
+        return Err(format!(
+            "cohort keys must differ (both are {:?})",
+            cohorts[0].key
+        ));
+    }
+    if cohorts[0].file_token() == cohorts[1].file_token() {
+        return Err(format!(
+            "cohort prefixes {:?} and {:?} produce the same report file name {:?}",
+            cohorts[0].prefix,
+            cohorts[1].prefix,
+            cohorts[0].file_token()
+        ));
+    }
+    Ok(())
+}
+
+pub fn default_branding() -> Branding {
+    Branding {
+        batch: default_batch(),
+        semester: default_semester(),
+        college: default_college(),
+        department: default_department(),
+    }
+}
+
+pub fn default_cohorts() -> [Cohort; 2] {
     [
         Cohort {
             key: "mca".into(),
@@ -494,7 +533,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn render_config(workspace: &Path, cohorts: &[Cohort; 2]) -> String {
+fn render_config(workspace: &Path, cohorts: &[Cohort; 2], branding: &Branding) -> String {
     format!(
         "# cstar-tracker configuration
 #
@@ -512,10 +551,10 @@ workspace = {workspace:?}
 students = \"students.csv\"
 attendance_dir = \"Attendance\"
 template_dir = \"Templates/AttendanceReport\"
-batch = \"2026\"
-semester = \"II\"
-college = \"Rajagiri College of Social Sciences (Autonomous)\"
-department = \"Department of Computer Science\"
+batch = {batch:?}
+semester = {semester:?}
+college = {college:?}
+department = {department:?}
 logo_left = \"../../Assets/RCSS_crn.png\"
 logo_right = \"../../Assets/CSTAR_LOGO_NO_BG.png\"
 
@@ -530,6 +569,10 @@ label = {label1:?}
 prefix = {prefix1:?}
 ",
         workspace = workspace,
+        batch = branding.batch,
+        semester = branding.semester,
+        college = branding.college,
+        department = branding.department,
         key0 = cohorts[0].key,
         label0 = cohorts[0].label,
         prefix0 = cohorts[0].prefix,
@@ -546,6 +589,65 @@ pub fn import(config_path: &Path, source: &Path) -> Result<usize, String> {
     let students = parse_students(source, &config.cohorts)?;
     write_seed(&config.students, &students, &config.cohorts)?;
     Ok(students.len())
+}
+
+// ---------------------------------------------------------------- editing
+
+/// Validate an edited list, keep a `.bak` copy of the seed, then replace it
+/// atomically. Returns the backup path when one was written.
+pub fn save_students(config: &Config, students: &[Student]) -> Result<Option<PathBuf>, String> {
+    validate_students(students, &config.cohorts)?;
+    let backup = if config.students.is_file() {
+        let path = backup_path(&config.students);
+        fs::copy(&config.students, &path)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        Some(path)
+    } else {
+        None
+    };
+    write_seed(&config.students, students, &config.cohorts)?;
+    Ok(backup)
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+/// The in-memory counterpart of `parse_students`: same rules, without a file.
+pub fn validate_students(students: &[Student], cohorts: &[Cohort; 2]) -> Result<(), String> {
+    let mut problems = Vec::new();
+    if students.is_empty() {
+        problems.push("the student list is empty".to_string());
+    }
+    let mut seen: HashMap<(usize, String), usize> = HashMap::new();
+    let mut numbers = [0usize; 2];
+    for (index, student) in students.iter().enumerate() {
+        let name = student.name.trim();
+        if name.is_empty() {
+            problems.push(format!("row {}: empty student name", index + 1));
+            continue;
+        }
+        let slot = student.programme.slot();
+        numbers[slot] += 1;
+        if let Some(first) = seen.insert((slot, name.to_uppercase()), index + 1) {
+            problems.push(format!(
+                "row {}: duplicate student {name:?} (first seen in row {first})",
+                index + 1
+            ));
+        }
+    }
+    for (slot, cohort) in cohorts.iter().enumerate() {
+        if numbers[slot] == 0 {
+            problems.push(format!("no students for programme {:?}", cohort.key));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 /// Serialise the validated list back to a canonical CSV. The destination is
@@ -621,6 +723,30 @@ mod tests {
     }
 
     #[test]
+    fn every_seed_problem_is_reported_at_once() {
+        let path = temp_csv(
+            "cstar_seed_many.csv",
+            "programme,name\nBSc,Someone\nMCA,A\nMCA,A\nMCA,\n",
+        );
+        let error = parse_students(&path, &cohorts()).unwrap_err();
+        assert!(error.contains("4 problems"), "{error}");
+        assert!(
+            error.contains("row 2: unknown programme \"BSc\""),
+            "{error}"
+        );
+        assert!(
+            error.contains("row 4: duplicate student \"A\" (first seen in row 3)"),
+            "{error}"
+        );
+        assert!(error.contains("row 5: empty student name"), "{error}");
+        assert!(
+            error.contains("no students for programme \"msc\""),
+            "{error}"
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn missing_cohort_is_rejected() {
         let path = temp_csv("cstar_seed_empty.csv", "programme,name\nMCA,A\n");
         let error = parse_students(&path, &cohorts()).unwrap_err();
@@ -642,7 +768,76 @@ mod tests {
             from_csv: None,
             force: false,
             force_templates: false,
+            branding: None,
+            cohorts: None,
         }
+    }
+
+    #[test]
+    fn init_rejects_a_malformed_cohort_before_writing() {
+        let dir = temp_dir("init_bad_cohort");
+        let workspace = dir.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let config_path = dir.join("config/config.toml");
+
+        let mut options = init_options(&workspace, &config_path);
+        options.cohorts = Some([
+            Cohort {
+                key: "bad key".into(),
+                label: "Bad".into(),
+                prefix: "BAD".into(),
+            },
+            Cohort {
+                key: "good".into(),
+                label: "Good".into(),
+                prefix: "GOOD".into(),
+            },
+        ]);
+        let error = init(&options).unwrap_err();
+        assert!(error.contains("must be letters, digits"), "{error}");
+        assert!(!config_path.exists());
+        assert!(!dir.join("config/students.csv").exists());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn init_writes_the_chosen_profile() {
+        let dir = temp_dir("init_profile");
+        let workspace = dir.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let config_path = dir.join("config/config.toml");
+
+        let mut options = init_options(&workspace, &config_path);
+        options.branding = Some(Branding {
+            batch: "2027".into(),
+            semester: "I".into(),
+            college: "Test College".into(),
+            department: "Department of Tests".into(),
+        });
+        options.cohorts = Some([
+            Cohort {
+                key: "ba".into(),
+                label: "BA".into(),
+                prefix: "BA".into(),
+            },
+            Cohort {
+                key: "bsc".into(),
+                label: "BSc".into(),
+                prefix: "B.Sc".into(),
+            },
+        ]);
+        init(&options).unwrap();
+
+        let config = load(&config_path).unwrap();
+        assert_eq!(config.batch, "2027");
+        assert_eq!(config.semester, "I");
+        assert_eq!(config.college, "Test College");
+        assert_eq!(config.department, "Department of Tests");
+        assert_eq!(config.cohorts[0].key, "ba");
+        assert_eq!(config.cohorts[1].file_token(), "BSC");
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
