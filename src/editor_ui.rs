@@ -13,11 +13,14 @@ const PRESENT: Color = Color::Rgb(11, 107, 52);
 const RED: Color = Color::Rgb(176, 58, 46);
 const MUTED: Color = Color::Rgb(120, 120, 120);
 const SELECTED_BG: Color = Color::Rgb(32, 46, 39);
+const AMBER: Color = Color::Rgb(224, 168, 76);
+const EDIT_BG: Color = Color::Rgb(58, 44, 16);
 
 pub fn draw(frame: &mut Frame, editor: &Editor) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(3),
             Constraint::Length(3),
             Constraint::Min(3),
             Constraint::Length(2),
@@ -25,8 +28,56 @@ pub fn draw(frame: &mut Frame, editor: &Editor) {
         .split(frame.area());
 
     draw_header(frame, editor, chunks[0]);
-    draw_list(frame, editor, chunks[1]);
-    draw_footer(frame, editor, chunks[2]);
+    draw_search(frame, editor, chunks[1]);
+    draw_list(frame, editor, chunks[2]);
+    draw_footer(frame, editor, chunks[3]);
+}
+
+fn draw_search(frame: &mut Frame, editor: &Editor, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(GREEN))
+        .title(Span::styled(
+            " Search ",
+            Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+        ));
+
+    let matches = format!(
+        "{} match{}",
+        editor.filtered.len(),
+        if editor.filtered.len() == 1 { "" } else { "es" }
+    );
+    let hint = if editor.searching {
+        Span::styled(
+            "type to filter · Enter edits · Esc cancels",
+            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+        )
+    } else if editor.query.is_empty() {
+        Span::styled(
+            "press / to search",
+            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+        )
+    } else {
+        Span::styled(
+            format!("{matches} · / refine · Esc clears"),
+            Style::default().fg(MUTED),
+        )
+    };
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw(editor.query.clone()),
+            Span::raw(" "),
+            hint,
+        ]))
+        .block(block),
+        area,
+    );
+
+    if editor.searching {
+        let column = area.x + 1 + editor.query.chars().count() as u16;
+        frame.set_cursor_position((column, area.y + 1));
+    }
 }
 
 fn draw_header(frame: &mut Frame, editor: &Editor, area: Rect) {
@@ -74,15 +125,23 @@ fn draw_header(frame: &mut Frame, editor: &Editor, area: Rect) {
 }
 
 fn draw_list(frame: &mut Frame, editor: &Editor, area: Rect) {
+    // The row whose name is open for editing, if any.
+    let editing_row = match editor.mode() {
+        Mode::EditName(_) => editor.filtered.get(editor.selected).copied(),
+        _ => None,
+    };
+
     let mut items: Vec<ListItem> = editor
-        .students
+        .filtered
         .iter()
         .enumerate()
-        .map(|(index, student)| {
-            let selected = index == editor.selected;
+        .map(|(position, &index)| {
+            let student = &editor.students[index];
+            let selected = position == editor.selected;
+            let editing = Some(index) == editing_row;
             let name = if selected {
                 match editor.mode() {
-                    Mode::EditName(input) => input_line(input),
+                    Mode::EditName(input) => input_line(input, AMBER),
                     _ => Line::from(Span::raw(student.name.clone())),
                 }
             } else {
@@ -92,14 +151,25 @@ fn draw_list(frame: &mut Frame, editor: &Editor, area: Rect) {
             let mut spans = vec![
                 Span::styled(
                     format!(" {:<7}", student.roll()),
-                    Style::default().add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(if editing { AMBER } else { Color::Reset })
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     format!("{:<4}", editor.cohorts[student.programme.slot()].label),
                     Style::default().fg(MUTED),
                 ),
-                Span::raw(" "),
             ];
+            if editing {
+                spans.push(Span::styled(
+                    " EDIT ",
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(AMBER)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            spans.push(Span::raw(" "));
             spans.extend(name.spans);
             ListItem::new(Line::from(spans))
         })
@@ -117,50 +187,75 @@ fn draw_list(frame: &mut Frame, editor: &Editor, area: Rect) {
             ),
             Span::raw(" "),
         ];
-        spans.extend(input_line(name).spans);
+        spans.extend(input_line(name, PRESENT).spans);
         items.push(ListItem::new(Line::from(spans)));
     }
 
+    let editing = editing_row.is_some();
+    let title = match editing_row {
+        Some(index) => format!(
+            " Editing {} · Enter saves · Esc cancels ",
+            editor.students[index].roll()
+        ),
+        None => " Seed list · roll numbers follow row order ".to_string(),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(GREEN))
+        .border_style(Style::default().fg(if editing { AMBER } else { GREEN }))
         .title(Span::styled(
-            " Seed list · roll numbers follow row order ",
-            Style::default().fg(MUTED),
+            title,
+            Style::default().fg(if editing { AMBER } else { MUTED }),
         ));
 
     let list = List::new(items)
         .block(block)
-        .highlight_style(Style::default().bg(SELECTED_BG))
+        .highlight_style(Style::default().bg(if editing { EDIT_BG } else { SELECTED_BG }))
         .highlight_symbol("▸");
 
-    let mut state = ListState::default().with_selected(Some(editor.selected));
+    let mut state = ListState::default().with_selected(if editor.filtered.is_empty() {
+        None
+    } else {
+        Some(editor.selected)
+    });
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-fn input_line(input: &TextInput) -> Line<'static> {
-    let cursor_style = Style::default()
-        .fg(Color::Black)
-        .bg(Color::White)
-        .add_modifier(Modifier::BOLD);
-    let mut spans = vec![Span::raw(input.before())];
+fn input_line(input: &TextInput, accent: Color) -> Line<'static> {
+    let text_style = Style::default().fg(accent).add_modifier(Modifier::BOLD);
+    let cursor_style = Style::default().fg(Color::Black).bg(accent);
+    let mut spans = vec![Span::styled(input.before(), text_style)];
     match input.at() {
         Some(character) => {
             spans.push(Span::styled(character.to_string(), cursor_style));
-            spans.push(Span::raw(input.after()));
+            spans.push(Span::styled(input.after(), text_style));
         }
-        None => spans.push(Span::styled(" ", cursor_style)),
+        // A visible bar rather than a highlighted space at end of line.
+        None => spans.push(Span::styled("▏", cursor_style)),
     }
     Line::from(spans)
 }
 
 fn draw_footer(frame: &mut Frame, editor: &Editor, area: Rect) {
-    let hints = match editor.mode() {
-        Mode::Browse => Line::from(vec![
-            bold(" ↑/↓ "),
-            Span::raw("move  "),
+    let hints = if editor.searching {
+        Line::from(vec![
+            bold("type"),
+            Span::raw(" filter  "),
+            bold("↑/↓"),
+            Span::raw(" move  "),
             bold("Enter"),
-            Span::raw(" edit name  "),
+            Span::raw(" edit  "),
+            bold("Esc"),
+            Span::raw(" cancel"),
+        ])
+    } else {
+        match editor.mode() {
+        Mode::Browse => Line::from(vec![
+            bold("/"),
+            Span::raw(" search  "),
+            bold("↑/↓"),
+            Span::raw(" move  "),
+            bold("Enter"),
+            Span::raw(" edit  "),
             bold("Tab"),
             Span::raw(" programme  "),
             bold("a"),
@@ -200,6 +295,7 @@ fn draw_footer(frame: &mut Frame, editor: &Editor, area: Rect) {
             "Unsaved changes.  y quit anyway  n keep editing",
             Style::default().fg(RED).add_modifier(Modifier::BOLD),
         )),
+        }
     };
 
     let message = if editor.message.is_empty() {

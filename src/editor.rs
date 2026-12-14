@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::fuzzy;
 use crate::model::{Cohort, Programme, Student};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +89,13 @@ impl TextInput {
 pub struct Editor {
     pub students: Vec<Student>,
     pub cohorts: [Cohort; 2],
+    /// Index into `filtered`, not into `students`.
     pub selected: usize,
+    pub query: String,
+    /// Student indices matching `query`, best match first.
+    pub filtered: Vec<usize>,
+    /// The search bar has the keyboard (entered with `/`).
+    pub searching: bool,
     pub dirty: bool,
     pub message: String,
     pub message_is_error: bool,
@@ -100,10 +107,14 @@ const UNDO_LIMIT: usize = 100;
 
 impl Editor {
     pub fn new(students: Vec<Student>, cohorts: [Cohort; 2]) -> Self {
+        let filtered = (0..students.len()).collect();
         Self {
             students,
             cohorts,
             selected: 0,
+            query: String::new(),
+            filtered,
+            searching: false,
             dirty: false,
             message: String::new(),
             message_is_error: false,
@@ -116,11 +127,39 @@ impl Editor {
         &self.mode
     }
 
+    /// The student index under the cursor, through the current filter.
     pub fn current(&self) -> Option<usize> {
-        if self.students.is_empty() {
-            None
+        self.filtered.get(self.selected).copied()
+    }
+
+    /// Recompute the visible rows for `query`. With an empty query every
+    /// student is visible, in seed order.
+    pub fn refilter(&mut self) {
+        let query = self.query.trim();
+        if query.is_empty() {
+            self.filtered = (0..self.students.len()).collect();
         } else {
-            Some(self.selected.min(self.students.len() - 1))
+            let mut scored: Vec<(i64, usize)> = self
+                .students
+                .iter()
+                .enumerate()
+                .filter_map(|(index, student)| {
+                    fuzzy::filter_score(query, student).map(|score| (score, index))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            self.filtered = scored.into_iter().map(|(_, index)| index).collect();
+        }
+        self.clamp();
+    }
+
+    /// Refilter, then keep `index` selected when it is still visible.
+    fn refilter_selecting(&mut self, index: Option<usize>) {
+        self.refilter();
+        if let Some(index) = index {
+            if let Some(position) = self.filtered.iter().position(|&row| row == index) {
+                self.selected = position;
+            }
         }
     }
 
@@ -148,7 +187,7 @@ impl Editor {
     fn undo(&mut self) {
         if let Some(previous) = self.undo.pop() {
             self.students = previous;
-            self.clamp();
+            self.refilter();
             self.dirty = true;
             self.message = "undone".to_string();
             self.message_is_error = false;
@@ -156,10 +195,10 @@ impl Editor {
     }
 
     fn clamp(&mut self) {
-        if self.students.is_empty() {
+        if self.filtered.is_empty() {
             self.selected = 0;
-        } else if self.selected >= self.students.len() {
-            self.selected = self.students.len() - 1;
+        } else if self.selected >= self.filtered.len() {
+            self.selected = self.filtered.len() - 1;
         }
     }
 
@@ -177,10 +216,10 @@ impl Editor {
     }
 
     fn move_by(&mut self, delta: isize) {
-        if self.students.is_empty() {
+        if self.filtered.is_empty() {
             return;
         }
-        let last = self.students.len() - 1;
+        let last = self.filtered.len() - 1;
         let next = (self.selected as isize + delta).clamp(0, last as isize);
         self.selected = next as usize;
     }
@@ -203,8 +242,8 @@ impl Editor {
             .map(|last| last + 1)
             .unwrap_or(self.students.len());
         self.students.insert(insert, student);
-        self.selected = insert;
         self.renumber();
+        self.refilter_selecting(Some(insert));
         self.dirty = true;
         self.message = format!("moved to {}", self.cohorts[next].label);
         self.message_is_error = false;
@@ -223,8 +262,8 @@ impl Editor {
         let Some(to) = target else { return };
         self.snapshot();
         self.students.swap(from, to);
-        self.selected = to;
         self.renumber();
+        self.refilter_selecting(Some(to));
         self.dirty = true;
         self.message = "reordered".to_string();
         self.message_is_error = false;
@@ -266,6 +305,7 @@ impl Editor {
         self.mode = Mode::Browse;
         self.message_is_error = false;
         self.message = "name updated".to_string();
+        self.refilter_selecting(Some(index));
     }
 
     fn commit_add(&mut self, programme: Programme, input: &TextInput) {
@@ -301,12 +341,13 @@ impl Editor {
                 prefix: self.cohorts[slot].prefix.clone(),
             },
         );
-        self.selected = index;
         self.renumber();
         self.dirty = true;
         self.mode = Mode::Browse;
         self.message_is_error = false;
         self.message = "student added".to_string();
+        self.query.clear();
+        self.refilter_selecting(Some(index));
     }
 
     fn delete_current(&mut self) {
@@ -316,25 +357,56 @@ impl Editor {
         };
         self.snapshot();
         let removed = self.students.remove(index);
-        self.clamp();
         self.renumber();
+        self.refilter();
         self.dirty = true;
         self.mode = Mode::Browse;
         self.message_is_error = false;
         self.message = format!("removed {}", removed.name);
     }
 
+    /// Apply a buffer that is still open (name edit or new student), so a
+    /// save shortcut never drops what was just typed.
+    fn commit_open_editor(&mut self) {
+        match &self.mode {
+            Mode::EditName(input) => {
+                let input = input.clone();
+                self.commit_name(&input);
+            }
+            Mode::Add { programme, name } => {
+                let programme = *programme;
+                let name = name.clone();
+                self.commit_add(programme, &name);
+            }
+            _ => {}
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> Action {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
-                KeyCode::Char('s') => Action::Save,
+                KeyCode::Char('s') => {
+                    self.commit_open_editor();
+                    if matches!(self.mode, Mode::EditName(_) | Mode::Add { .. }) {
+                        // The commit was rejected; keep editing instead of saving.
+                        Action::Continue
+                    } else {
+                        Action::Save
+                    }
+                }
                 KeyCode::Char('c') => Action::Quit,
                 _ => Action::Continue,
             };
         }
 
         match &mut self.mode {
-            Mode::Browse => self.handle_browse(key),
+            Mode::Browse => {
+                if self.searching {
+                    self.handle_search(key)
+                } else {
+                    self.handle_browse(key)
+                }
+            }
             Mode::EditName(input) => {
                 match key.code {
                     KeyCode::Enter => {
@@ -380,29 +452,74 @@ impl Editor {
         }
     }
 
+    /// Keys while the search bar is active. Letters go to the query, so the
+    /// single-letter commands are only bound in browse mode.
+    fn handle_search(&mut self, key: KeyEvent) -> Action {
+        match key.code {
+            KeyCode::Esc => {
+                self.query.clear();
+                self.refilter();
+                self.searching = false;
+            }
+            KeyCode::Enter => {
+                if self.current().is_some() {
+                    self.searching = false;
+                    self.open_name_editor();
+                } else {
+                    self.message = "no student matches".to_string();
+                    self.message_is_error = true;
+                }
+            }
+            KeyCode::Up => self.move_by(-1),
+            KeyCode::Down => self.move_by(1),
+            KeyCode::PageUp => self.move_by(-10),
+            KeyCode::PageDown => self.move_by(10),
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.refilter();
+            }
+            KeyCode::Char(c) if !c.is_control() => {
+                self.query.push(c);
+                self.refilter();
+            }
+            _ => {}
+        }
+        Action::Continue
+    }
+
+    fn open_name_editor(&mut self) {
+        if let Some(index) = self.current() {
+            let name = self.students[index].name.clone();
+            self.mode = Mode::EditName(TextInput::new(&name));
+        }
+    }
+
     fn handle_browse(&mut self, key: KeyEvent) -> Action {
         match key.code {
             KeyCode::Esc => {
-                if self.dirty {
+                if !self.query.is_empty() {
+                    self.query.clear();
+                    self.refilter();
+                } else if self.dirty {
                     self.mode = Mode::ConfirmQuit;
-                    return Action::Continue;
+                } else {
+                    return Action::Quit;
                 }
-                return Action::Quit;
             }
             KeyCode::Up => self.move_by(-1),
             KeyCode::Down => self.move_by(1),
             KeyCode::PageUp => self.move_by(-10),
             KeyCode::PageDown => self.move_by(10),
             KeyCode::Home => self.selected = 0,
-            KeyCode::End => self.selected = self.students.len().saturating_sub(1),
-            KeyCode::Enter => {
-                if let Some(index) = self.current() {
-                    let name = self.students[index].name.clone();
-                    self.mode = Mode::EditName(TextInput::new(&name));
-                }
-            }
+            KeyCode::End => self.selected = self.filtered.len().saturating_sub(1),
+            KeyCode::Enter => self.open_name_editor(),
+            KeyCode::Char('/') => self.searching = true,
             KeyCode::Tab => self.cycle_programme(1),
             KeyCode::BackTab => self.cycle_programme(-1),
+            KeyCode::Backspace if !self.query.is_empty() => {
+                self.query.pop();
+                self.refilter();
+            }
             KeyCode::Char('a') => {
                 let programme = self
                     .current()
@@ -599,5 +716,42 @@ mod tests {
         let mut editor = editor();
         let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert_eq!(editor.handle_key(ctrl_s), Action::Save);
+    }
+
+    #[test]
+    fn typing_filters_and_enter_edits_the_match() {
+        let mut editor = editor();
+        editor.handle_key(key(KeyCode::Char('/')));
+        assert!(editor.searching);
+        type_text(&mut editor, "cara");
+        assert_eq!(editor.filtered.len(), 1);
+        editor.handle_key(key(KeyCode::Enter));
+        assert!(matches!(editor.mode(), Mode::EditName(_)));
+        type_text(&mut editor, " X");
+        editor.handle_key(key(KeyCode::Enter));
+        assert_eq!(editor.students[2].name, "CARA P X");
+    }
+
+    #[test]
+    fn escape_cancels_the_search_before_quitting() {
+        let mut editor = editor();
+        editor.handle_key(key(KeyCode::Char('/')));
+        type_text(&mut editor, "anna");
+        assert_eq!(editor.filtered.len(), 1);
+        assert_eq!(editor.handle_key(key(KeyCode::Esc)), Action::Continue);
+        assert!(!editor.searching);
+        assert!(editor.query.is_empty());
+        assert_eq!(editor.filtered.len(), 3);
+        assert_eq!(editor.handle_key(key(KeyCode::Esc)), Action::Quit);
+    }
+
+    #[test]
+    fn ctrl_s_commits_an_open_name_edit_first() {
+        let mut editor = editor();
+        editor.handle_key(key(KeyCode::Enter));
+        type_text(&mut editor, " X");
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(editor.handle_key(ctrl_s), Action::Save);
+        assert_eq!(editor.students[0].name, "ANNA K X");
     }
 }

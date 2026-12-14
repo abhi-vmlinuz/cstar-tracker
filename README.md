@@ -219,7 +219,9 @@ To fix names, move a student between cohorts or reorder rows, use the editor:
 cstar-tracker edit
 ```
 
-It renumbers rolls live, has undo, and saves with a `.bak` copy.
+Type `/` to search, Enter edits the selected student, and Ctrl+S saves (it
+commits an open edit first). It renumbers rolls live, has undo, and keeps a
+`.bak` copy.
 
 The absentee markdown and the PDFs show **three columns** (`Sl. No.`,
 `Roll No.`, `Student Name`). That is not a third seed column — serial and roll
@@ -371,6 +373,7 @@ src/ui.rs         ratatui rendering
 src/generate.rs   LaTeX data files, PDF build, markdown
 templates/        attendance_report.tex, build.sh, make-absentees.sh
 scripts/          check-deps.sh (make doctor)
+completions/      bash and fish completions
 examples/         sample seed
 ```
 
