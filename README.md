@@ -34,92 +34,14 @@ make install PREFIX=$HOME/.local
 `install` builds then copies; `install-only` copies an existing binary. Under
 `sudo`, use `install-only` so Cargo never writes into `target/` as root.
 `PREFIX` is absolute (`/usr/local` by default), so `sudo` does not redirect it
-to root's home. `PREFIX=$HOME/.local` is expanded by your shell before `sudo`
-ever sees it, but there is no reason to elevate for a directory you own.
+to root's home.
 
----
-
-## Installing on another machine
-
-The LaTeX template and the build scripts are compiled into the binary
-(`include_str!`), so a new machine only needs the binary, TeX Live and bash.
-You never copy `templates/` by hand: `init` writes the embedded copies into the
-workspace.
-
-### 1. Check what is missing
-
-```sh
-bash scripts/check-deps.sh          # runtime: pdflatex, shell tools, LaTeX packages
-bash scripts/check-deps.sh --build  # also: cargo, rustc, make, install
-```
-
-or `make doctor`. It prints `ok`/`MISSING` per dependency and exits non-zero if
-anything is missing.
-
-### 2. Install the dependencies
-
-| Need | Fedora | Debian / Ubuntu | Arch |
-|---|---|---|---|
-| Rust | `sudo dnf install rust cargo` | `sudo apt install cargo rustc` | `sudo pacman -S rustup` |
-| TeX | `sudo dnf install texlive-scheme-basic texlive-collection-latexextra texlive-pgf texlive-tex-gyre` | `sudo apt install texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-pictures texlive-fonts-recommended texlive-fonts-extra` | `sudo pacman -S texlive-basic texlive-latex texlive-latexrecommended texlive-latexextra texlive-pictures texlive-fontsextra` |
-| Shell tools | preinstalled | `sudo apt install bash coreutils findutils gawk sed` | preinstalled |
-
-### Void Linux
-
-Void splits TeX Live into collection packages, so install the collections the
-template actually uses:
-
-```sh
-sudo xbps-install -S rust git make texlive-latexextra texlive-fontsextra
-```
-
-- `rust` provides both `rustc` and `cargo`.
-- `texlive-latexextra` pulls in `texlive-core` and `texlive-pictures`
-  (`tikz`, `xcolor`, `colortbl`, `geometry`, `tabularx`, ...).
-- `texlive-fontsextra` provides the TeX Gyre fonts (`tgtermes`, `tgheros`).
-- `texlive` (the full scheme) also works, but it is several GB.
-- Shell tools (`bash`, `coreutils`, `findutils`, `gawk`, `sed`, `grep`) are
-  part of the base system.
-
-This works on both the glibc and musl variants of Void; musl only changes the
-C library the binary links against. If `check-deps.sh` reports a missing
-`.sty`, find the package that owns it:
-
-```sh
-tlmgr search --file geometry.sty --global     # what TeX Live calls it
-xbps-query -o "$(kpsewhich geometry.sty)"     # which xbps package installed it
-```
-
-Only Fedora has been tested end to end; the other columns are the usual package
-names. If one differs, ask the package manager which package ships the file
-`check-deps.sh` reports missing:
-
-```sh
-dnf provides '*/geometry.sty'
-apt-file search geometry.sty
-pacman -F geometry.sty
-```
-
-The template needs `article`, `geometry`, `graphicx`, `xcolor`, `colortbl`,
-`array`, `tabularx`, `tikz` and the TeX Gyre Termes/Heros fonts (`tgtermes`,
-`tgheros`).
-
-### 3. Build, install, initialise
-
-```sh
-make build
-sudo make install-only             # or: make install PREFIX=$HOME/.local
-
-cd /path/to/department-repo
-cstar-tracker init --workspace .
-cstar-tracker --dry-run
-```
-
-Nothing else is tied to the machine: the config lives in
-`~/.config/cstar-tracker/`, the template and the reports live in the workspace,
-so copying those two locations reproduces the setup exactly.
-
----
+The full walkthrough, including per-distro dependencies, workspace setup and the
+student import, is in [INSTALL.md](INSTALL.md). The LaTeX template and the build
+scripts are compiled into the binary (`include_str!`), so a new machine only
+needs the binary, TeX Live and bash; `init` writes the embedded copies into the
+workspace. Check a machine with `make doctor` (or
+`bash scripts/check-deps.sh`).
 
 ## How the paths fit together
 
@@ -156,12 +78,16 @@ pass `--config` to pick between them.
 
 ## First run
 
+In a terminal, bare `cstar-tracker init` runs a short walkthrough: workspace,
+college, department, batch, semester, the two cohorts and an optional student
+CSV. Enter keeps each default. Any flag skips the questions.
+
 ### If you already have a workspace and a seed
 
 ```sh
 cd /path/to/department-repo
 cstar-tracker init --workspace . --from-csv students.csv
-cstar-tracker --dry-run          # should list students without writing anything
+cstar-tracker --dry-run          # prints the cohort totals, writes nothing
 ```
 
 ### If you are starting from nothing
@@ -286,6 +212,14 @@ Rules:
 ```sh
 cstar-tracker import students.csv
 ```
+
+To fix names, move a student between cohorts or reorder rows, use the editor:
+
+```sh
+cstar-tracker edit
+```
+
+It renumbers rolls live, has undo, and saves with a `.bak` copy.
 
 The absentee markdown and the PDFs show **three columns** (`Sl. No.`,
 `Roll No.`, `Student Name`). That is not a third seed column — serial and roll
